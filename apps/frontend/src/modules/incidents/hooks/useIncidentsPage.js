@@ -8,11 +8,14 @@ import { Incidents, Users } from '../services/incidents.api';
 
 export default function useIncidentsPage({
   userType,
-  loggedUserName,
-  loggedUserId,
+  isAuthenticated = false,
   canAssignIncidents = false,
+  canReadIncidents = false,
 }) {
   const [incidents, setIncidents] = useState([]);
+  const [loading, setLoading] = useState(
+    () => canReadIncidents && isAuthenticated
+  );
   const [technicians, setTechnicians] = useState([]);
   const [showAssignModal, setShowAssignModal] = useState(false);
   const [showResolveModal, setShowResolveModal] = useState(false);
@@ -46,7 +49,9 @@ export default function useIncidentsPage({
   }, []);
 
   const fetchIncidents = useCallback(async () => {
+    if (!isAuthenticated || !canReadIncidents) return;
     const currentRequest = ++requestId.current;
+    setLoading(true);
     try {
       const result = await Incidents.fetchPage({ page, limit: 25, search: debouncedSearch, ...(userType === 'tecnico' ? { own: 'true' } : {}) });
       if (currentRequest !== requestId.current) return;
@@ -58,14 +63,16 @@ export default function useIncidentsPage({
       if (currentRequest !== requestId.current) return;
       showNotification('Error al cargar incidencias: ' + getApiErrorMessage(error), 'error');
       setIncidents([]);
+    } finally {
+      if (currentRequest === requestId.current) setLoading(false);
     }
-  }, [userType, page, debouncedSearch, showNotification, getApiErrorMessage]);
+  }, [isAuthenticated, canReadIncidents, userType, page, debouncedSearch, showNotification, getApiErrorMessage]);
   const fetchRef = useRef(fetchIncidents);
   fetchRef.current = fetchIncidents;
 
   useEffect(() => {
-    if (userType && userType !== 'trabajador' && localStorage.getItem('token')) fetchIncidents();
-  }, [userType, fetchIncidents]);
+    if (userType && canReadIncidents && isAuthenticated) fetchIncidents();
+  }, [userType, isAuthenticated, canReadIncidents, fetchIncidents]);
 
   const fetchTechnicians = useCallback(async () => {
     try {
@@ -81,40 +88,21 @@ export default function useIncidentsPage({
   useEffect(() => {
     if (!userType) return;
 
-    const token = localStorage.getItem('token');
-    const canReadIncidents = userType !== 'trabajador' && Boolean(token);
-
-    if (canReadIncidents) {
-      connectSocket(token);
-    }
+    const canConnect = canReadIncidents && isAuthenticated;
 
     const handleSocketConnect = () => {
       console.log('Socket conectado:', socket.id);
 
-      if (canReadIncidents) {
-        fetchRef.current();
-      }
-    };
-
-    const handleDisconnect = () => {
-      console.log('Socket desconectado');
-    };
-
-    const handleReconnect = () => {
-      console.log('Socket reconectado');
-      if (canReadIncidents) {
-        fetchRef.current();
-      }
+      if (canConnect) fetchRef.current();
     };
 
     socket.on('connect', handleSocketConnect);
-    socket.on('disconnect', handleDisconnect);
-    socket.on('reconnect', handleReconnect);
 
-    const offCreated = onIncidentCreated(() => { if (canReadIncidents) fetchRef.current(); });
-    const offUpdated = onIncidentUpdated(() => { if (canReadIncidents) fetchRef.current(); });
+    const offCreated = onIncidentCreated(() => { if (canConnect) fetchRef.current(); });
+    const offUpdated = onIncidentUpdated(() => { if (canConnect) fetchRef.current(); });
 
-    if (canReadIncidents) {
+    if (canConnect) {
+      connectSocket();
       if (canAssignIncidents) {
         fetchTechnicians();
       }
@@ -122,16 +110,16 @@ export default function useIncidentsPage({
 
     return () => {
       socket.off('connect', handleSocketConnect);
-      socket.off('disconnect', handleDisconnect);
-      socket.off('reconnect', handleReconnect);
       offCreated?.();
       offUpdated?.();
-      if (canReadIncidents) {
+      if (canConnect) {
         disconnectSocket();
       }
     };
   }, [
     userType,
+    isAuthenticated,
+    canReadIncidents,
     fetchTechnicians,
     showNotification,
     canAssignIncidents,
@@ -162,6 +150,7 @@ export default function useIncidentsPage({
         };
 
         const created = await Incidents.create(incidentToCreate);
+        if (canReadIncidents && isAuthenticated) await fetchIncidents();
         return created;
       } catch (error) {
         console.error('Error al reportar incidencia:', error);
@@ -172,7 +161,7 @@ export default function useIncidentsPage({
         throw error;
       }
     },
-    [loggedUserName, showNotification]
+    [showNotification, canReadIncidents, isAuthenticated, fetchIncidents]
   );
 
   const handleOpenAssignModal = useCallback((id_incident) => {
@@ -232,6 +221,7 @@ export default function useIncidentsPage({
             )
           );
         }
+        await fetchIncidents();
       } catch (error) {
         console.error('Error al asignar técnico:', error);
 
@@ -241,7 +231,7 @@ export default function useIncidentsPage({
         showNotification('Error al asignar técnico: ' + getApiErrorMessage(error), 'error');
       }
     },
-    [selectedIncidentId, technicians, incidents, showNotification, getApiErrorMessage]
+    [selectedIncidentId, technicians, incidents, showNotification, getApiErrorMessage, fetchIncidents]
   );
 
   const submitSolution = useCallback(
@@ -257,6 +247,7 @@ export default function useIncidentsPage({
             prev.map((inc) => (inc.id_incident === idToResolve ? { ...inc, ...updated } : inc))
           );
         }
+        await fetchIncidents();
         setShowResolveModal(false);
         setCurrentIncidentToResolve(null);
       } catch (error) {
@@ -292,6 +283,7 @@ export default function useIncidentsPage({
 
   return {
     incidents,
+    loading,
     page, setPage, totalPages, metrics,
     technicians,
     sortedIncidentsForTable,
@@ -316,6 +308,7 @@ export default function useIncidentsPage({
     setNotification,
 
     showNotification,
+    refreshIncidents: fetchIncidents,
 
     handleAddIncident,
     handleOpenAssignModal,

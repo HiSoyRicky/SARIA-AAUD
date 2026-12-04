@@ -1,6 +1,6 @@
 // ThemeContext.jsx
 
-import { createContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useEffect, useMemo, useState } from 'react';
 
 export const ThemeContext = createContext();
 
@@ -21,7 +21,7 @@ export function ThemeProvider({ children }) {
     localStorage.setItem('theme', theme);
   }, [theme]);
 
-  const toggleTheme = () => setTheme(theme === 'light' ? 'dark' : 'light');
+  const toggleTheme = useCallback(() => setTheme(theme === 'light' ? 'dark' : 'light'), [theme]);
 
   const contextValue = useMemo(() => ({ theme, toggleTheme }), [theme, toggleTheme]);
 

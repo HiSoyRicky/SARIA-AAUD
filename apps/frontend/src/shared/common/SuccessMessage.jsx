@@ -4,8 +4,6 @@ import { AlertCircle, CheckCircle } from 'lucide-react';
 import { useEffect } from 'react';
 
 function SuccessMessage({ message, type = 'success', onClose, duration = 3000 }) {
-  if (!message) return null;
-
   const bgColors = {
     success: 'bg-green-100',
     error: 'bg-red-100',
@@ -26,13 +24,15 @@ function SuccessMessage({ message, type = 'success', onClose, duration = 3000 })
   };
 
   useEffect(() => {
-    if (duration && onClose) {
+    if (message && duration && onClose) {
       const timer = setTimeout(() => {
         onClose();
       }, duration);
       return () => clearTimeout(timer);
     }
-  }, [duration, onClose]);
+  }, [message, duration, onClose]);
+
+  if (!message) return null;
 
   return (
     <div

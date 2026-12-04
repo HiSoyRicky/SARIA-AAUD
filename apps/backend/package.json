@@ -7,7 +7,8 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "test": "node --test test/**/*.test.js",
+    "test": "node --test",
+    "test:postgres": "node scripts/run-postgres-integration.js",
     "inventory:classification:preview": "node scripts/inventory-classification-preview.js",
     "dev": "node scripts/stop-existing-dev-server.js && nodemon src/Server.js",
     "start": "node src/Server.js",
@@ -26,8 +27,7 @@
     "express-rate-limit": "^8.7.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
-    "multer": "^2.0.2",
-    "nodemailer": "^9.1.1",
+    "nodemailer": "^10.6.3",
     "pg": "^8.16.3",
     "pino": "^10.3.1",
     "pino-http": "^11.0.0",

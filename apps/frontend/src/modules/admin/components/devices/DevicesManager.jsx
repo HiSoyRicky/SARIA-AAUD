@@ -1,10 +1,12 @@
 // DevicesManager.jsx
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import api from '../../../../shared/api/apiClient';
 import DevicesTable from './DevicesTable';
 import normalizeCatalogName from '../../../../shared/utils/normalizeCatalogName';
 import useAuth from '../../../../shared/hooks/useAuth';
+
+const API_URL = '/api/devices';
 
 export default function DevicesManager() {
   const { hasPermission } = useAuth();
@@ -18,24 +20,23 @@ export default function DevicesManager() {
   const [editingName, setEditingName] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
-  const API_URL = `/api/devices`;
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
   const [search, setSearch] = useState('');
 
   //  Cargar dispositivos desde backend
-  const fetchDevices = async () => {
+  const fetchDevices = useCallback(async () => {
     try {
       const res = await api.get(API_URL);
       setDevices(res.data);
     } catch (err) {
       console.error('Error al cargar dispositivos:', err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchDevices();
-  }, []);
+  }, [fetchDevices]);
 
   //  Agregar nuevo dispositivo
   const addDevice = async () => {

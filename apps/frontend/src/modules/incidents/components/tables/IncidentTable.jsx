@@ -65,6 +65,7 @@ const getCategoryName = (id_category) => {
 
 function IncidentTable({
   incidents,
+  loading = false,
   userType,
   canAssignIncidents = false,
   canUpdateIncidents = false,
@@ -133,6 +134,7 @@ function IncidentTable({
   };
 
   const show = { ...columns, ...visibleColumns };
+  const visibleColumnCount = Object.values(show).filter(Boolean).length;
 
   return (
     <div className="relative w-full">
@@ -155,9 +157,33 @@ function IncidentTable({
 
           {/* Cuerpo de la tabla */}
           <tbody className="divide-y divide-slate-100 bg-white">
-            {incidents.length === 0 ? (
+            {loading ? (
+              Array.from({ length: 6 }, (_, rowIndex) => (
+                <tr key={"skeleton-" + rowIndex} aria-hidden="true">
+                  <td colSpan={visibleColumnCount} className="px-4 py-4">
+                    <div
+                      className="grid items-center gap-4"
+                      style={{
+                        gridTemplateColumns:
+                          "repeat(" + visibleColumnCount + ", minmax(0, 1fr))",
+                      }}
+                    >
+                      {Array.from({ length: visibleColumnCount }, (_, columnIndex) => (
+                        <div
+                          key={columnIndex}
+                          className={
+                            "h-4 animate-pulse rounded bg-slate-200 motion-reduce:animate-none " +
+                            ((rowIndex + columnIndex) % 3 === 0 ? "w-2/3" : "w-full")
+                          }
+                        />
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              ))
+            ) : incidents.length === 0 ? (
               <tr>
-                <td colSpan="13" className="px-6 py-12 text-center text-sm text-slate-500">
+                <td colSpan={visibleColumnCount} className="px-6 py-12 text-center text-sm text-slate-500">
                   No hay incidencias para mostrar.
                 </td>
               </tr>

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { findMovementGroups, findMovements } from '../src/modules/warehouse/warehouse.repository.js';
+import {
+  findItemsByIds,
+  findMovementGroups,
+  findMovements,
+} from '../src/modules/warehouse/warehouse.repository.js';
 import { buildMovementWhere } from '../src/modules/warehouse/warehouse.service.js';
 
 test('normaliza filtros de fechas ISO en UTC y conserva los otros filtros', () => {
@@ -24,6 +28,27 @@ test('rechaza fechas inválidas, formatos distintos e intervalos invertidos', ()
     () => buildMovementWhere({ from: '2026-09-30', to: '2026-09-01' }),
     /no puede ser mayor/
   );
+});
+
+test('carga los artículos de un movimiento por lote con una sola consulta', async () => {
+  let query;
+  let calls = 0;
+  const items = await findItemsByIds([2, 5], {
+    warehouseItem: {
+      findMany: async (args) => {
+        calls += 1;
+        query = args;
+        return [{ id: 2, active: true }, { id: 5, active: false }];
+      },
+    },
+  });
+
+  assert.equal(calls, 1);
+  assert.deepEqual(query, {
+    where: { id: { in: [2, 5] } },
+    select: { id: true, active: true },
+  });
+  assert.deepEqual(items, [{ id: 2, active: true }, { id: 5, active: false }]);
 });
 
 test('página movimientos con orden estable por fecha e ID descendentes', async () => {

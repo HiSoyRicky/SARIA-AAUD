@@ -6,10 +6,12 @@ import {
   validateClassificationRule,
   validateExtensionCompatibility,
 } from '../src/modules/inventory/services/inventory-classification.service.js';
-import { getClassificationRules } from '../src/modules/inventory/inventory.service.js';
+import {
+  getClassificationRules,
+  resolveInventoryPagination,
+} from '../src/modules/inventory/inventory.service.js';
 import { getCatalogs } from '../src/modules/inventory/classification-rules.service.js';
 import * as inventoryRepository from '../src/modules/inventory/inventory.repository.js';
-import { resolveInventoryPagination } from '../src/modules/inventory/inventory.service.js';
 
 const baseRule = {
   id: 1,
@@ -157,21 +159,80 @@ test('resuelve reglas por precedencia de device, área y fallback genérico', as
   assert.deepEqual(calls, ['device-area']);
 });
 
-test('no usa fallback genérico cuando no existe regla específica de área', async () => {
+test('la coincidencia genérica exacta tiene prioridad sobre la regla predeterminada', async () => {
+  const exact = { ...baseRule, id: 2 };
   const calls = [];
-  const findActiveByScope = async (scope) => {
-    const key = scope.administrativeAreaId === null ? 'generic-default' : 'generic-area';
-    calls.push(key);
-    return key === 'generic-default' ? baseRule : null;
-  };
-
   const result = await resolveClassificationRule(
     { assetTypeId: 3, extensionId: 1, administrativeAreaId: 1 },
-    { findActiveByScope }
+    {
+      findActiveByScope: async (scope) => {
+        calls.push(['exact', scope]);
+        return [exact];
+      },
+      findActiveDefaultsByType: async () => {
+        calls.push(['default']);
+        return [{ ...baseRule, id: 3 }];
+      },
+    }
+  );
+
+  assert.equal(result.id, exact.id);
+  assert.deepEqual(calls, [['exact', { deviceId: null, assetTypeId: 3, extensionId: 1, administrativeAreaId: 1 }]]);
+});
+
+test('resuelve una única regla predeterminada cuando no hay coincidencia exacta', async () => {
+  const fallback = { ...baseRule, id: 4 };
+  const calls = [];
+  const result = await resolveClassificationRule(
+    { assetTypeId: 3, extensionId: 1, administrativeAreaId: 1 },
+    {
+      findActiveByScope: async () => [],
+      findActiveDefaultsByType: async (scope) => {
+        calls.push(scope);
+        return [fallback];
+      },
+    }
+  );
+
+  assert.equal(result.id, fallback.id);
+  assert.deepEqual(calls, [{ assetTypeId: 3, extensionId: 1 }]);
+});
+
+test('rechaza una resolución con varias reglas exactas sin probar el fallback', async () => {
+  await assert.rejects(
+    resolveClassificationRule(
+      { assetTypeId: 3, extensionId: 1, administrativeAreaId: 1 },
+      {
+        findActiveByScope: async () => [baseRule, { ...baseRule, id: 2 }],
+        findActiveDefaultsByType: async () => {
+          throw new Error('No se debe continuar después de una coincidencia exacta ambigua.');
+        },
+      }
+    ),
+    (error) => error.code === 'AMBIGUOUS_CLASSIFICATION_RULE' && error.statusCode === 409
+  );
+});
+
+test('rechaza varias reglas predeterminadas en vez de escoger una por ID', async () => {
+  await assert.rejects(
+    resolveClassificationRule(
+      { assetTypeId: 3, extensionId: 1, administrativeAreaId: 99 },
+      {
+        findActiveByScope: async () => [],
+        findActiveDefaultsByType: async () => [baseRule, { ...baseRule, id: 2 }],
+      }
+    ),
+    (error) => error.code === 'AMBIGUOUS_CLASSIFICATION_RULE' && error.statusCode === 409
+  );
+});
+
+test('devuelve null si no hay coincidencia exacta ni predeterminada', async () => {
+  const result = await resolveClassificationRule(
+    { assetTypeId: 3, extensionId: 1, administrativeAreaId: 1 },
+    { findActiveByScope: async () => [], findActiveDefaultsByType: async () => [] }
   );
 
   assert.equal(result, null);
-  assert.deepEqual(calls, ['generic-area']);
 });
 
 test('una regla específica DEVICES sí coincide con el contexto DEVICES', async () => {

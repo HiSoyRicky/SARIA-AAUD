@@ -10,7 +10,7 @@ export async function checkHealth() {
       status: 'ok',
       database: 'ok',
     };
-  } catch (error) {
+  } catch {
     return {
       status: 'error',
       database: 'error',

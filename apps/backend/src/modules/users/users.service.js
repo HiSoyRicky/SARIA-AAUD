@@ -3,9 +3,14 @@
 import bcrypt from 'bcrypt';
 import AppError from '../../common/utils/AppError.js';
 import {
+  expandPermissionCodes,
+  getEffectivePermissionCodesForUser,
+  getRolePermissionCodes,
   getResolvedUserPermissionCodes,
+  getUserPermissionOverrideCodes,
   hasPermissionCode,
 } from '../../common/rbac/permissions.service.js';
+import { PERMISSION_CODES } from '../../common/rbac/permissions.catalog.js';
 import { passwordSchema } from '../auth/auth.validator.js';
 import { buildDeleteDependencyMessage } from '../../common/utils/deleteDependencyMessage.js';
 import * as dto from './users.dto.js';
@@ -126,6 +131,91 @@ export function canChangePassword({ actorId, targetId, permissions = [] }) {
   );
 }
 
+async function getActorPermissionCodes(actor) {
+  const actorId = Number(actor?.id);
+  if (!Number.isInteger(actorId) || actorId <= 0) {
+    throw new AppError('No autenticado', 401);
+  }
+
+  const currentActor = await repository.findByIdWithRole(actorId);
+
+  if (!currentActor?.active) {
+    throw new AppError('Usuario no válido o inactivo', 401);
+  }
+
+  return getEffectivePermissionCodesForUser({
+    userId: actorId,
+    roleId: currentActor.id_rol,
+  });
+}
+
+async function assertActorCanManagePrivilegeSet(actor, targetUserId) {
+  const [actorCodes, targetCodes] = await Promise.all([
+    getActorPermissionCodes(actor),
+    getEffectivePermissionCodesForUser({ userId: targetUserId }),
+  ]);
+  const unauthorizedCodes = expandPermissionCodes(targetCodes).filter(
+    (permissionCode) => !hasPermissionCode({ grantedCodes: actorCodes, requiredCode: permissionCode })
+  );
+
+  if (unauthorizedCodes.length) {
+    throw new AppError(
+      'No puede administrar una cuenta con permisos que usted no posee',
+      403,
+      'USER_PRIVILEGE_ESCALATION'
+    );
+  }
+}
+
+async function getRolePermissionCodesForAssignment(roleId) {
+  const roles = await repository.findRoles();
+  const role = roles.find((item) => Number(item.id) === Number(roleId));
+
+  if (!role) {
+    throw new AppError('El rol no existe', 400);
+  }
+
+  const roleCodes = isAdministratorRoleName(role.name)
+    ? ['*.*']
+    : await getRolePermissionCodes(roleId);
+
+  return expandPermissionCodes(roleCodes);
+}
+
+async function assertRoleDoesNotGrantNewPrivileges({ actor, roleId, targetId }) {
+  const actorCodes = await getActorPermissionCodes(actor);
+  let requestedCodes = await getRolePermissionCodesForAssignment(roleId);
+
+  // Preserve any per-user grants already present when changing an existing role.
+  if (targetId !== undefined) {
+    const overrides = await getUserPermissionOverrideCodes(targetId);
+    const requestedSet = new Set(requestedCodes);
+    overrides.grants.forEach((code) => {
+      if (PERMISSION_CODES.includes(code)) requestedSet.add(code);
+    });
+    overrides.denies.forEach((code) => requestedSet.delete(code));
+    requestedCodes = [...requestedSet];
+  }
+
+  const currentCodes = targetId === undefined
+    ? []
+    : await getEffectivePermissionCodesForUser({ userId: targetId });
+  const newlyGrantedCodes = requestedCodes.filter(
+    (code) => !hasPermissionCode({ grantedCodes: currentCodes, requiredCode: code })
+  );
+  const unauthorizedCodes = newlyGrantedCodes.filter(
+    (code) => !hasPermissionCode({ grantedCodes: actorCodes, requiredCode: code })
+  );
+
+  if (unauthorizedCodes.length) {
+    throw new AppError(
+      'No puede asignar un rol que otorgue permisos que usted no posee',
+      403,
+      'ROLE_PRIVILEGE_ESCALATION'
+    );
+  }
+}
+
 export const getAll = async () => {
   return repository.findAll();
 };
@@ -148,11 +238,11 @@ export const search = async (query) => {
   return users.filter((user) => user.email && user.email.trim() !== '');
 };
 
-export const create = async (payload) => {
-  const username = String(payload.username || '').trim();
-  const password = String(payload.password || '').trim();
+export const create = async (payload, { actor } = {}) => {
+  const username = String(payload.username || '').trim().toLowerCase();
+  const password = String(payload.password ?? '');
   const nombreCompleto = String(payload.nombre_completo || '').trim();
-  const email = String(payload.email || '').trim();
+  const email = String(payload.email || '').trim().toLowerCase();
 
   if (!username || !password || !email) {
     throw new AppError('Faltan campos obligatorios', 400);
@@ -162,6 +252,8 @@ export const create = async (payload) => {
   const id_ubication = parseOptionalId(payload.id_ubication) ?? null;
   const id_department = parseOptionalId(payload.id_department) ?? null;
   const active = payload.active ?? true;
+
+  await assertRoleDoesNotGrantNewPrivileges({ actor, roleId: id_rol });
 
   const existingUser = await repository.findByUsername(username);
   if (existingUser) {
@@ -186,7 +278,7 @@ export const create = async (payload) => {
   return dto.mapCreateUserResponse(created);
 };
 
-export const update = async (idParam, payload) => {
+export const update = async (idParam, payload, { actor } = {}) => {
   const userId = parseUserId(idParam);
 
   const dataToUpdate = {};
@@ -198,7 +290,7 @@ export const update = async (idParam, payload) => {
   }
 
   if (payload.username !== undefined) {
-    dataToUpdate.username = String(payload.username).trim();
+    dataToUpdate.username = String(payload.username).trim().toLowerCase();
   }
 
   if (payload.nombre_completo !== undefined) {
@@ -207,10 +299,16 @@ export const update = async (idParam, payload) => {
 
   if (payload.id_rol !== undefined) {
     dataToUpdate.id_rol = parseOptionalRoleId(payload.id_rol);
+    await assertRoleDoesNotGrantNewPrivileges({
+      actor,
+      roleId: dataToUpdate.id_rol,
+      targetId: userId,
+    });
   }
 
   if (payload.email !== undefined) {
-    dataToUpdate.email = payload.email ? String(payload.email).trim() : null;
+    const email = payload.email ? String(payload.email).trim().toLowerCase() : '';
+    dataToUpdate.email = email || null;
   }
 
   if (payload.id_ubication !== undefined) {
@@ -231,6 +329,9 @@ export const update = async (idParam, payload) => {
 
   if (payload.active !== undefined) {
     dataToUpdate.active = parseOptionalActive(payload.active);
+    if (dataToUpdate.active && !existingUser.active) {
+      await assertActorCanManagePrivilegeSet(actor, userId);
+    }
   }
 
   if (Object.keys(dataToUpdate).length === 0) {
@@ -259,6 +360,9 @@ export const updatePassword = async (
     throw new AppError('Usuario no válido o inactivo', 401);
   }
 
+  const targetUser = await repository.findByIdWithRole(userId);
+  if (!targetUser) throw new AppError('Usuario no encontrado', 404);
+
   const permissions =
     actorId === userId
       ? []
@@ -269,6 +373,10 @@ export const updatePassword = async (
 
   if (!canChangePassword({ actorId, targetId: userId, permissions })) {
     throw new AppError('No autorizado para cambiar esta contraseña', 403);
+  }
+
+  if (actorId !== userId) {
+    await assertActorCanManagePrivilegeSet(actor, userId);
   }
 
   if (!password.trim()) {

@@ -1,5 +1,5 @@
 import { Boxes, Edit3, Plus, Power } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
 import useAuth from '../../../../shared/hooks/useAuth';
 import Pagination from '../../../../shared/components/ui/Pagination';
@@ -89,7 +89,7 @@ export default function WarehouseItemsManager() {
   const canCreate = hasPermission('warehouse_items.create');
   const canUpdate = hasPermission('warehouse_items.update');
 
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
       setLoading(true);
       const response = await Warehouse.fetchItems({
@@ -105,9 +105,9 @@ export default function WarehouseItemsManager() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [catalogTab, page, search]);
 
-  useEffect(() => { load(); }, [search, page, catalogTab]);
+  useEffect(() => { void load(); }, [load]);
   useEffect(() => { setPage(1); }, [search, catalogTab]);
 
   const closeForm = () => {

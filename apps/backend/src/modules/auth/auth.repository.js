@@ -40,3 +40,18 @@ export const findActiveUserWithRoleByUsername = async (username) => {
     },
   });
 };
+
+export const findActiveUserWithRoleById = async (id) => {
+  return prisma.users.findFirst({
+    where: { id: Number(id), active: true },
+    include: { roles: true },
+  });
+};
+
+export const updatePassword = async (id, password) => {
+  return prisma.users.update({
+    where: { id: Number(id) },
+    data: { password, must_change_password: false },
+    include: { roles: true },
+  });
+};

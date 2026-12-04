@@ -19,7 +19,7 @@ export const getRolePermissions = catchAsync(async (req, res) => {
 });
 
 export const updateRolePermissions = catchAsync(async (req, res) => {
-  const data = await service.updateRolePermissions(req.params.idRole, req.body);
+  const data = await service.updateRolePermissions(req.params.idRole, req.body, req.user);
   res.json(data);
 });
 
@@ -29,6 +29,6 @@ export const getUserPermissions = catchAsync(async (req, res) => {
 });
 
 export const updateUserPermissions = catchAsync(async (req, res) => {
-  const data = await service.updateUserPermissions(req.params.idUser, req.body);
+  const data = await service.updateUserPermissions(req.params.idUser, req.body, req.user);
   res.json(data);
 });

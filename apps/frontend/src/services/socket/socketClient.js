@@ -7,19 +7,17 @@ const socketUrl = import.meta.env.VITE_SOCKET_URL || window.location.origin;
 const socket = io(socketUrl, {
   autoConnect: false,
   transports: ['websocket'],
+  withCredentials: true,
 });
 
-export const connectSocket = (token) => {
+export const connectSocket = () => {
   if (!socket.connected) {
-    socket.auth = { token };
     socket.connect();
   }
 };
 
 export const disconnectSocket = () => {
-  if (socket.connected) {
-    socket.disconnect();
-  }
+  socket.disconnect();
 };
 
 export const subscribe = (event, callback) => {
@@ -29,24 +27,13 @@ export const subscribe = (event, callback) => {
 
 export const emitEvent = (event, payload) => {
   if (!socket.connected) {
-    console.warn('Socket no conectado');
     return;
   }
   socket.emit(event, payload);
 };
 
 export const onConnectionEvents = () => {
-  socket.on('connect', () => {
-    console.log('Socket conectado:', socket.id);
-  });
-
-  socket.on('disconnect', (reason) => {
-    console.warn('Socket desconectado:', reason);
-  });
-
-  socket.on('connect_error', (err) => {
-    console.error('Error de conexión:', err.message);
-  });
+  // La autenticación usa la cookie HttpOnly del handshake; no registra datos de sesión.
 };
 
 export { socket };

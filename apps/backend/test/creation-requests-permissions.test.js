@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildListAllQuery } from '../src/modules/creationRequests/creationRequests.service.js';
 import router from '../src/modules/creationRequests/creationRequests.routes.js';
 
 test('crear solicitudes requiere permiso explícito', async () => {
@@ -12,4 +13,11 @@ test('crear solicitudes requiere permiso explícito', async () => {
     assert.equal(nextCalled, allowed);
     if (!allowed) assert.equal(status, 403);
   }
+});
+
+test('listar solicitudes configura las más recientes primero antes del límite', () => {
+  const query = buildListAllQuery({ status: 'PENDING' });
+  assert.deepEqual(query.where, { status: 'PENDING' });
+  assert.deepEqual(query.orderBy, { requested_at: 'desc' });
+  assert.equal(query.take, 300);
 });

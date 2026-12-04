@@ -1,21 +1,28 @@
-FROM node:22-alpine
+FROM node:22-alpine AS dependencies
 
+WORKDIR /workspace
+
+# Install only the backend workspace from the checked-in root lockfile.
+COPY package.json package-lock.json ./
+COPY apps/backend/package.json ./apps/backend/package.json
+COPY apps/frontend/package.json ./apps/frontend/package.json
+RUN npm ci --workspace apps/backend --include-workspace-root=false
+
+COPY apps/backend/prisma ./apps/backend/prisma
+RUN npm exec --workspace apps/backend -- prisma generate --schema=prisma/schema.prisma
+RUN npm prune --workspace apps/backend --omit=dev --include-workspace-root=false
+
+FROM node:22-alpine AS runtime
+
+ENV NODE_ENV=production HOST=0.0.0.0
 WORKDIR /app
 
-# Copiamos solo lo necesario para instalar dependencias primero
-# (aprovecha cache de Docker si no cambia package.json)
-COPY apps/backend/package*.json ./
+COPY --from=dependencies --chown=node:node /workspace/node_modules ./node_modules
+COPY --chown=node:node apps/backend/package.json ./package.json
+COPY --chown=node:node apps/backend/src ./src
+COPY --chown=node:node apps/backend/prisma ./prisma
 
-RUN npm install --omit=dev
+USER node
 
-# Copiamos el código del backend
-COPY apps/backend/src ./src
-COPY apps/backend/prisma ./prisma
-
-# Generamos Prisma Client (solo el cliente, NO migrate)
-RUN npx prisma generate --schema=./prisma/schema.prisma
-
-ENV NODE_ENV=production
 EXPOSE 3000
-
 CMD ["node", "src/Server.js"]

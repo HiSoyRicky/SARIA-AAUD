@@ -1,6 +1,8 @@
-# Sistema AAUD
+# SARIA - AAUD
 
 Sistema web desarrollado para la **Autoridad de Aseo Urbano y Domiciliario (AAUD)** que permite gestionar incidencias, el inventario de equipos y los funcionarios de la institución desde una plataforma centralizada.
+
+Su nombre SARIA se debe a Sistema de Administración de Recursos Institucionales y Activos.
 
 ## Características
 
@@ -58,9 +60,12 @@ Crear un archivo `.env` en la raíz del proyecto.
 ```env
 PORT=3000
 
-JWT_SECRET=tu_clave_secreta
+# Genera un valor aleatorio de al menos 32 bytes; no reutilices este valor entre entornos.
+JWT_SECRET=REEMPLAZAR_POR_UN_SECRETO_ALEATORIO
 
 FRONTEND_BASE_URL=http://localhost:5173
+API_PUBLIC_URL=http://localhost:5173
+TRUST_PROXY_HOPS=1
 
 DATABASE_URL="postgresql://usuario:contraseña@localhost:5432/aaud_system?schema=public"
 
@@ -69,6 +74,8 @@ MAIL_PORT=587
 MAIL_USER=
 MAIL_PASS=
 ```
+
+En producción, `FRONTEND_BASE_URL` y `API_PUBLIC_URL` deben usar HTTPS; `API_PUBLIC_URL` debe ser el origen público que atiende `/api`. Mantén `.env` fuera de Git y limita su acceso (`chmod 600 .env`). Configura `TRUST_PROXY_HOPS` según el número real de proxies confiables que sobrescriben `X-Forwarded-*`.
 
 ---
 

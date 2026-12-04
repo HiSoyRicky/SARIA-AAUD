@@ -3,21 +3,25 @@
 import jwt from 'jsonwebtoken';
 import { prisma } from '../../config/prisma.js';
 import { getReporterIncidentDescription } from '../../modules/incidents/incidentDescription.js';
+import { logger } from '../logger.js';
 
 const secretKey = process.env.JWT_SECRET;
 
 function generarTokenIncidencia(id, email) {
   const payload = { id, email, type: 'incident' };
-  return jwt.sign(payload, secretKey, { expiresIn: '730h' }); // 30 días
+  return jwt.sign(payload, secretKey, { algorithm: 'HS256', expiresIn: '730h' }); // 30 días
 }
 
 async function getIncidentByToken(token) {
   try {
-    const decoded = jwt.verify(token, secretKey);
-    const { id /*, email*/ } = decoded;
+    const decoded = jwt.verify(token, secretKey, { algorithms: ['HS256'] });
+    if (decoded.type !== 'incident') return null;
+
+    const id = Number(decoded.id);
+    if (!Number.isInteger(id) || id <= 0) return null;
 
     const incident = await prisma.bd_incidents.findUnique({
-      where: { id: Number(id) },
+      where: { id },
       select: {
         id: true,
         ticket_number: true,
@@ -43,10 +47,7 @@ async function getIncidentByToken(token) {
       },
     });
 
-    if (!incident) {
-      console.log('Incidencia no encontrada con id:', id);
-      return null;
-    }
+    if (!incident) return null;
 
     return {
       id: incident.id,
@@ -69,7 +70,14 @@ async function getIncidentByToken(token) {
       technician_email: incident.users_bd_incidents_id_technicianTousers?.email || null,
     };
   } catch (err) {
-    console.error('Error validating token:', err);
+    if (err?.name === 'JsonWebTokenError' || err?.name === 'TokenExpiredError') {
+      logger.warn({ event: 'incident.public_token.invalid' }, 'Enlace público de incidencia inválido o vencido');
+    } else {
+      logger.error(
+        { errorName: err?.name || 'Error', errorCode: err?.code || null, event: 'incident.public_token.lookup_failed' },
+        'No se pudo consultar incidencia por enlace público'
+      );
+    }
     throw err;
   }
 }

@@ -5,21 +5,9 @@ import {
   getResolvedUserPermissionCodes,
   hasPermissionCode,
 } from '../../../common/rbac/permissions.service.js';
-export const INVENTORY_ALL_ASSETS_PERMISSION = 'inventory_assets.manage_all';
+export { TECHNOLOGY_SCOPE_WHERE } from '../constants/inventory.constants.js';
 
-export const TECHNOLOGY_SCOPE_WHERE = {
-  OR: [
-    { asset_classification_rule_id: null },
-    {
-      asset_classification_rule: {
-        is: {
-          asset_type: { is: { code: 'TECHNOLOGY' } },
-          extension: { is: { code: 'DEVICES' } },
-        },
-      },
-    },
-  ],
-};
+export const INVENTORY_ALL_ASSETS_PERMISSION = 'inventory_assets.manage_all';
 
 export async function resolveInventoryScope(user) {
   const grantedCodes = await getResolvedUserPermissionCodes(user);

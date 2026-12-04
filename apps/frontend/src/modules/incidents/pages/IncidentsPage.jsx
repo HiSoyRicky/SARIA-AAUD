@@ -9,19 +9,37 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
 import useAuth from '../../../shared/hooks/useAuth';
 import ModalLayer from '../../../shared/components/ui/ModalLayer';
 import Pagination from '../../../shared/components/ui/Pagination';
 
 import SuccessMessage from '../../../shared/common/SuccessMessage';
-import IncidentEditForm from '../components/forms/IncidentEditForm';
-import IncidentForm from '../components/forms/IncidentForm';
 import AssignTechnicianModal from '../components/modals/AssignTechnicianModal';
 import ResolveIncidentModal from '../components/modals/ResolveIncidentModal';
 import IncidentTable from '../components/tables/IncidentTable';
 
 import useIncidentsPage from '../hooks/useIncidentsPage';
+
+const IncidentEditForm = lazy(() => import('../components/forms/IncidentEditForm'));
+const IncidentForm = lazy(() => import('../components/forms/IncidentForm'));
+
+function FormLoadingSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Cargando formulario"
+      className="animate-pulse space-y-4 rounded-lg bg-white p-5 motion-reduce:animate-none"
+    >
+      <span className="sr-only">Cargando formulario</span>
+      <div aria-hidden="true" className="space-y-4">
+        <div className="h-6 w-48 rounded bg-slate-200" />
+        <div className="h-10 rounded bg-slate-100" />
+        <div className="h-24 rounded bg-slate-100" />
+      </div>
+    </div>
+  );
+}
 
 const roleCopy = {
   admin: {
@@ -43,13 +61,15 @@ const roleCopy = {
 };
 
 function IncidentsPage() {
-  const { userType, loggedUserName, loggedUserId, hasPermission } = useAuth();
+  const { userType, loggedUserName, isAuthenticated, hasPermission } = useAuth();
+  const canManageIncidents = hasPermission('incidents.read');
   const canAssignIncidents = hasPermission('incidents.assign');
   const canUpdateIncidents = hasPermission('incidents.update');
 
   const {
     technicians,
     metrics,
+    loading,
     page, setPage, totalPages,
     filteredIncidentsForTable,
     search,
@@ -69,13 +89,19 @@ function IncidentsPage() {
     setShowIncidentForm,
     setIncidentToEdit,
     setNotification,
+    refreshIncidents,
     handleAddIncident,
     handleOpenAssignModal,
     handleOpenResolveModal,
     confirmAssign,
     submitSolution,
     handleExportIncidents,
-  } = useIncidentsPage({ userType, loggedUserName, loggedUserId, canAssignIncidents });
+  } = useIncidentsPage({
+    userType,
+    isAuthenticated,
+    canAssignIncidents,
+    canReadIncidents: canManageIncidents,
+  });
 
   const pageCopy = roleCopy[userType] || roleCopy.trabajador;
   const metricCards = useMemo(() => {
@@ -122,7 +148,6 @@ function IncidentsPage() {
 
     return cards;
   }, [metrics, userType]);
-  const canManageIncidents = hasPermission('incidents.read');
   const canCreateIncidents = hasPermission('incidents.create');
   const canUseActions = canManageIncidents;
 
@@ -217,12 +242,16 @@ function IncidentsPage() {
 
       {!canManageIncidents ? (
         <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-          <IncidentForm onSubmit={handleAddIncident} loggedUserName={loggedUserName} />
+          <Suspense fallback={<FormLoadingSkeleton />}>
+            <IncidentForm onSubmit={handleAddIncident} loggedUserName={loggedUserName} />
+          </Suspense>
         </section>
       ) : (
         canCreateIncidents && showIncidentForm && (
           <section className="rounded-lg border border-blue-100 bg-white p-5 shadow-sm">
-            <IncidentForm onSubmit={handleAddIncident} loggedUserName={loggedUserName} />
+            <Suspense fallback={<FormLoadingSkeleton />}>
+              <IncidentForm onSubmit={handleAddIncident} loggedUserName={loggedUserName} />
+            </Suspense>
           </section>
         )
       )}
@@ -252,6 +281,7 @@ function IncidentsPage() {
           <IncidentTable
             serverPagination
             incidents={filteredIncidentsForTable}
+            loading={loading}
             userType={userType}
             canAssignIncidents={canAssignIncidents}
             canUpdateIncidents={canUpdateIncidents}
@@ -266,13 +296,16 @@ function IncidentsPage() {
       {incidentToEdit?.id_incident ? (
         <ModalLayer><div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md">
           <div className="max-h-[90vh] w-full max-w-5xl overflow-auto rounded-lg bg-white p-5 shadow-2xl">
-            <IncidentEditForm
-              incident={incidentToEdit}
-              onCancel={() => setIncidentToEdit(null)}
-              onSave={() => {
-                setIncidentToEdit(null);
-              }}
-            />
+            <Suspense fallback={<FormLoadingSkeleton />}>
+              <IncidentEditForm
+                incident={incidentToEdit}
+                onCancel={() => setIncidentToEdit(null)}
+                onSave={() => {
+                  setIncidentToEdit(null);
+                  void refreshIncidents();
+                }}
+              />
+            </Suspense>
           </div>
         </div></ModalLayer>
       ) : (

@@ -1,10 +1,14 @@
 // errorHandler.js
 
-function errorHandler(err, req, res, next) {
+import { safeRequestUrl } from '../utils/safeRequestUrl.js';
+
+function errorHandler(err, req, res, _next) {
   req.log.error(
     {
-      err,
-      url: req.url,
+      errorName: err?.name || 'Error',
+      errorCode: err?.code || null,
+      statusCode: err?.statusCode || 500,
+      url: safeRequestUrl(req),
       method: req.method,
     },
     'Unhandled error'

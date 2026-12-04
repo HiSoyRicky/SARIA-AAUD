@@ -1,4 +1,5 @@
 import { prisma } from '../../config/prisma.js';
+import { runWithActivityLoggingTransaction } from '../../common/services/activityLogger.js';
 
 const relationSelect = {
   device: { select: { id: true, name: true } },
@@ -45,12 +46,28 @@ export const findActiveByScope = async (
         }),
   };
 
-  return db.inventory_asset_classification_rules.findFirst({
+  return db.inventory_asset_classification_rules.findMany({
     where,
     include: relationSelect,
     orderBy: { id: 'asc' },
   });
 };
+
+export const findActiveDefaultsByType = async ({ assetTypeId, extensionId = null }, db = prisma) =>
+  db.inventory_asset_classification_rules.findMany({
+    where: {
+      active: true,
+      device_id: null,
+      asset_type_id: Number(assetTypeId),
+      extension_id: extensionId === null ? null : Number(extensionId),
+      is_default: true,
+      classification: { is: { active: true, is_assignable: true } },
+      asset_type: { is: { active: true } },
+      ...(extensionId !== null && { extension: { is: { active: true } } }),
+    },
+    include: relationSelect,
+    orderBy: { id: 'asc' },
+  });
 
 export const findActiveDeviceRules = async (db = prisma) =>
   db.inventory_asset_classification_rules.findMany({
@@ -61,7 +78,33 @@ export const findActiveDeviceRules = async (db = prisma) =>
       asset_type: { is: { active: true } },
       OR: [{ extension_id: null }, { extension: { is: { active: true } } }],
     },
-    select: { id: true, device_id: true, administrative_area_id: true },
+    select: {
+      id: true,
+      device_id: true,
+      asset_type_id: true,
+      extension_id: true,
+      administrative_area_id: true,
+    },
+  });
+
+export const findActiveGenericRules = async (db = prisma) =>
+  db.inventory_asset_classification_rules.findMany({
+    where: {
+      active: true,
+      device_id: null,
+      classification: { is: { active: true, is_assignable: true } },
+      asset_type: { is: { active: true } },
+      OR: [{ extension_id: null }, { extension: { is: { active: true } } }],
+    },
+    select: {
+      id: true,
+      device_id: true,
+      classification_id: true,
+      asset_type_id: true,
+      extension_id: true,
+      administrative_area_id: true,
+      is_default: true,
+    },
   });
 
 export const findOtherByDevice = async (deviceId, excludeRuleId = null, db = prisma) =>
@@ -181,7 +224,8 @@ export const findReferences = async ({ deviceId, classificationId, assetTypeId, 
   return { device, classification, assetType, extension, area };
 };
 
-export const withTransaction = (callback) => prisma.$transaction(callback);
+export const withTransaction = (callback) =>
+  prisma.$transaction((tx) => runWithActivityLoggingTransaction(tx, () => callback(tx)));
 
 export const findActiveAssetTypes = async (db = prisma) =>
   db.inventory_asset_types.findMany({

@@ -68,11 +68,13 @@ export default function AdminPage() {
   })).filter((group) => group.items.length > 0);
 
   const activePath = location.pathname.split('/').filter(Boolean).at(-1) || '';
-  const matchingGroup = groups.find((group) => group.items.some((item) => item.path === activePath));
-  const [selectedGroup, setSelectedGroup] = useState(matchingGroup?.id || groups[0]?.id || '');
+  const matchingGroupId = groups.find((group) =>
+    group.items.some((item) => item.path === activePath)
+  )?.id;
+  const [selectedGroup, setSelectedGroup] = useState(matchingGroupId || groups[0]?.id || '');
   useEffect(() => {
-    if (matchingGroup) setSelectedGroup(matchingGroup.id);
-  }, [matchingGroup?.id]);
+    if (matchingGroupId) setSelectedGroup(matchingGroupId);
+  }, [matchingGroupId]);
   const visibleGroup = groups.find((group) => group.id === selectedGroup);
 
   return (
@@ -95,21 +97,21 @@ export default function AdminPage() {
       </nav>
 
       {visibleGroup && (
-        <div id="admin-group-links" className="mb-6 flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+        <div id="admin-group-links" className="mb-6 grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
           {visibleGroup.items.map((item) => (
             <NavLink
               key={item.path}
               to={item.path}
-              className={({ isActive }) => `inline-flex min-h-10 items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition ${isActive ? 'bg-blue-600 text-white shadow-sm' : 'bg-white text-slate-700 hover:bg-blue-50 hover:text-blue-700'}`}
+              className={({ isActive }) => `inline-flex min-h-10 w-full min-w-0 items-center justify-center gap-2 rounded-md px-3 py-2 text-center text-sm font-medium transition ${isActive ? 'bg-blue-600 text-white shadow-sm' : 'bg-white text-slate-700 hover:bg-blue-50 hover:text-blue-700'}`}
             >
-              {item.icon}<span>{item.label}</span>
+              {item.icon}<span className="min-w-0 break-words">{item.label}</span>
             </NavLink>
           ))}
         </div>
       )}
 
       {/* Contenido */}
-      <div className="min-w-0 rounded-lg bg-white p-3 shadow-lg sm:p-6">
+      <div className="admin-panel-content min-w-0 rounded-lg bg-white p-3 shadow-lg sm:p-6">
         <Outlet />
       </div>
     </div>

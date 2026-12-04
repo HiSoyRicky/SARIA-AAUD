@@ -47,13 +47,17 @@ export default function IncidentsMonitorPage() {
       {/* HEADER */}
       <div className="flex flex-col items-start justify-between gap-4 mb-8 md:flex-row md:items-center">
         <div>
-          <h1 className="text-3xl sm:text-5xl font-extrabold text-slate-800">Monitor de Incidencias</h1>
+          <h1 className="text-3xl sm:text-5xl font-extrabold text-slate-800">
+            Monitor de Incidencias
+          </h1>
 
-          <p className="mt-2 text-lg text-slate-500">Sistema de Gestión de Incidencias</p>
+          <p className="mt-2 text-lg text-slate-500">Sistema de Monitoreo de Incidencias</p>
         </div>
 
         <div className="min-w-0 text-left md:text-right">
-          <div className="text-3xl sm:text-5xl font-bold text-slate-800">{formatTime(time, '-')}</div>
+          <div className="text-3xl sm:text-5xl font-bold text-slate-800">
+            {formatTime(time, '-')}
+          </div>
 
           <div className="text-lg text-slate-500">{formatDateWithWeekday(time, '-')}</div>
 

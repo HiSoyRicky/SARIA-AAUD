@@ -204,7 +204,7 @@ export default function DevicesTable({
               role="alert"
               className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-700"
             >
-              El activo "{duplicateDevice.name}" ya existe. No puedes registrar otro activo con el
+              El activo &quot;{duplicateDevice.name}&quot; ya existe. No puedes registrar otro activo con el
               mismo nombre.
             </p>
           )}

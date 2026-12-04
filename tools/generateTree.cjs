@@ -25,7 +25,7 @@ function generateTree(dir, prefix = '', isLast = true, depth = 0) {
       .readdirSync(dir, { withFileTypes: true })
       .filter((entry) => !shouldIgnore(entry.name))
       .sort((a, b) => a.name.localeCompare(b.name));
-  } catch (err) {
+  } catch {
     return tree + prefix + '    ⚠️ Error leyendo carpeta\n';
   }
 

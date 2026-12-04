@@ -2,10 +2,9 @@
 
 import express from 'express';
 import rateLimit, { ipKeyGenerator, MemoryStore } from 'express-rate-limit';
-import { requireAnyPermission } from '../../common/middleware/requirePermission.js';
+import requirePermission, { requireAnyPermission } from '../../common/middleware/requirePermission.js';
 import authMiddleware from '../../common/middleware/authMiddleware.js';
 import requirePasswordChange from '../../common/middleware/requirePasswordChange.js';
-import requirePermission from '../../common/middleware/requirePermission.js';
 import * as controller from './incidents.controller.js';
 import catchAsync from '../../common/utils/catchAsync.js';
 import { listPhysicalPrinters, getPrinterLevels } from './printerLevels.js';

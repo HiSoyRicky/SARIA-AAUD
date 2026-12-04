@@ -114,16 +114,32 @@ export async function resolveTonerPrinterIps({ categoryName, payload, tx }) {
       },
     },
   };
+  const itemLocationFilter = {
+    device: { name: 'Impresora' },
+    item: {
+      is: {
+        id_ubication: Number(payload.id_ubication),
+        id_department: Number(payload.id_department),
+      },
+    },
+  };
   const printer = await tx.models.findFirst({
     where: {
       id: printerModelId,
       devices: { name: 'Impresora' },
       toners: { some: { id: tonerId } },
-      inventory_devices: { some: locationFilter },
+      OR: [
+        { inventory_devices: { some: locationFilter } },
+        { inventoryItemDevices: { some: itemLocationFilter } },
+      ],
     },
     select: {
       inventory_devices: {
         where: locationFilter,
+        select: { ip: true },
+      },
+      inventoryItemDevices: {
+        where: itemLocationFilter,
         select: { ip: true },
       },
     },
@@ -132,7 +148,7 @@ export async function resolveTonerPrinterIps({ categoryName, payload, tx }) {
   if (!printer) return [];
   return [
     ...new Set(
-      (printer.inventory_devices || [])
+      [...(printer.inventory_devices || []), ...(printer.inventoryItemDevices || [])]
         .map((device) => String(device.ip || '').trim())
         .filter(Boolean)
     ),
@@ -140,34 +156,59 @@ export async function resolveTonerPrinterIps({ categoryName, payload, tx }) {
 }
 
 export async function resolveSelectedTonerPrinter({ categoryName, payload, tx }) {
-  if (payload.id_printer_device == null || payload.id_printer_device === '') return null;
-  const id = parseOptionalPositiveInt(payload.id_printer_device);
+  const hasLegacyId = payload.id_printer_device != null && payload.id_printer_device !== '';
+  const hasCentralId = payload.id_item_device != null && payload.id_item_device !== '';
+  if (hasLegacyId && hasCentralId) {
+    throw new AppError('Seleccione una sola impresora', 400);
+  }
+  if (!hasLegacyId && !hasCentralId) return null;
+
+  const id = parseOptionalPositiveInt(hasCentralId ? payload.id_item_device : payload.id_printer_device);
   const modelId = parseOptionalPositiveInt(payload.id_printer_model);
   const tonerId = parseOptionalPositiveInt(payload.id_toner);
   if (!normalizeCategoryName(categoryName).includes('toner') || !id || !modelId || !tonerId) {
     throw new AppError('Selección de impresora inválida', 400);
   }
-  const printer = await tx.inventory_devices.findFirst({
-    where: {
-      id,
-      id_model: modelId,
-      device: { name: 'Impresora' },
-      model: { toners: { some: { id: tonerId } } },
-      inventory: {
-        is: {
-          id_ubication: Number(payload.id_ubication),
-          id_department: Number(payload.id_department),
+  const printer = hasCentralId
+    ? await tx.inventory_item_devices.findFirst({
+      where: {
+        id,
+        id_model: modelId,
+        device: { name: 'Impresora' },
+        model: { toners: { some: { id: tonerId } } },
+        item: {
+          is: {
+            id_ubication: Number(payload.id_ubication),
+            id_department: Number(payload.id_department),
+          },
         },
       },
-    },
-    select: { ip: true, inventory: { select: { tag: true } } },
-  });
+      select: { ip: true, item: { select: { tag: true } } },
+    })
+    : await tx.inventory_devices.findFirst({
+      where: {
+        id,
+        id_model: modelId,
+        device: { name: 'Impresora' },
+        model: { toners: { some: { id: tonerId } } },
+        inventory: {
+          is: {
+            id_ubication: Number(payload.id_ubication),
+            id_department: Number(payload.id_department),
+          },
+        },
+      },
+      select: { ip: true, inventory: { select: { tag: true } } },
+    });
   if (!printer)
     throw new AppError(
       'La impresora seleccionada no corresponde al modelo y departamento indicados',
       400
     );
-  return { tag: printer.inventory.tag, ip: String(printer.ip || '').trim() };
+  return {
+    tag: hasCentralId ? printer.item.tag : printer.inventory.tag,
+    ip: String(printer.ip || '').trim(),
+  };
 }
 
 export function buildCreateData(payload, clientIp) {

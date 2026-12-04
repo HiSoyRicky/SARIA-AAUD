@@ -18,6 +18,7 @@ export const createIncidentBodySchema = z.object({
   id_device: zOptionalInt('Equipo inválido', { min: 1, nullable: true }),
   id_printer_model: zOptionalInt('Modelo de impresora inválido', { min: 1, nullable: true }),
   id_printer_device: zOptionalInt('Impresora inválida', { min: 1, nullable: true }),
+  id_item_device: zOptionalInt('Impresora inválida', { min: 1, nullable: true }),
   id_toner: zOptionalInt('Tóner inválido', { min: 1, nullable: true }),
   toner_color: zOptionalNullableString('Color de tóner inválido'),
   description: zRequiredString('description es obligatorio').refine(
@@ -37,7 +38,10 @@ export const createIncidentBodySchema = z.object({
     (value) => value == null || value.length <= 50,
     { message: 'El detalle no puede exceder 50 caracteres' }
   ),
-}).strict();
+}).strict().refine(
+  (payload) => !(payload.id_printer_device != null && payload.id_item_device != null),
+  { message: 'Seleccione una sola impresora', path: ['id_item_device'] }
+);
 
 const incidentIdParamsSchema = z.object({
   id: zRequiredInt('ID inválido', { min: 1 }),

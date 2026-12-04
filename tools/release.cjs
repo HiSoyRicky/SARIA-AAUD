@@ -20,6 +20,13 @@ function exec(cmd, options = {}) {
 
     return result == null ? '' : String(result).trim();
   } catch (error) {
+    // Some managed sandboxes report EPERM after the command has exited
+    // successfully, while still returning the complete stdout and status.
+    if (error.code === 'EPERM' && error.status === 0 && error.output?.[1] !== undefined) {
+      const output = error.output[1];
+      return String(Buffer.isBuffer(output) ? output.toString(options.encoding || 'utf8') : output).trim();
+    }
+
     if (options.throws !== false) {
       throw error;
     }
@@ -416,21 +423,21 @@ async function runReleaseMode(latestTag, commits, currentVersionStr, newVersionP
   try {
     console.log('  ✓ Validando Prisma...');
     exec('npm run prisma:validate', { stdio: 'pipe' });
-  } catch (error) {
+  } catch {
     throw new Error('❌ Error: Prisma validation falló');
   }
 
   try {
     console.log('  ✓ Compilando frontend...');
     exec('npm run build', { stdio: 'pipe' });
-  } catch (error) {
+  } catch {
     throw new Error('❌ Error: Build falló');
   }
 
   try {
     console.log('  ✓ Ejecutando tests del backend...');
     exec('npm run test -w apps/backend', { stdio: 'pipe' });
-  } catch (error) {
+  } catch {
     throw new Error('❌ Error: Tests falló');
   }
 
@@ -547,7 +554,7 @@ async function runReleaseMode(latestTag, commits, currentVersionStr, newVersionP
 
       exec(curlCmd, { stdio: 'pipe' });
       console.log('  ✓ GitHub Release creado');
-    } catch (error) {
+    } catch {
       console.warn('  ⚠ Error creando GitHub Release (continuando)');
     }
   }

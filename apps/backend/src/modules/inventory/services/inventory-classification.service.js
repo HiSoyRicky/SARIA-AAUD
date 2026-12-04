@@ -1,5 +1,4 @@
 import AppError from '../../../common/utils/AppError.js';
-import * as repository from '../inventory.repository.js';
 import * as classificationRulesRepository from '../classification-rules.repository.js';
 
 function assertActiveRule(rule) {
@@ -40,20 +39,11 @@ export const isTechnologyRule = (rule) =>
     ? rule.asset_type?.code === 'TECHNOLOGY' && rule.extension?.code === TECHNOLOGY_EXTENSION_CODE
     : true;
 
-async function resolveRuleById(ruleId) {
-  const parsedRuleId = Number(ruleId);
-
-  if (!Number.isInteger(parsedRuleId) || parsedRuleId <= 0) {
-    throw new AppError('ID de regla de clasificación inválido', 400);
-  }
-
-  const rule = await classificationRulesRepository.findById(parsedRuleId);
-  return assertActiveRule(rule);
-}
-
 export const resolveClassificationRule = async (ruleOrContext, options = {}) => {
   const findById = options.findById ?? classificationRulesRepository.findById;
   const findActiveByScope = options.findActiveByScope ?? classificationRulesRepository.findActiveByScope;
+  const findActiveDefaultsByType =
+    options.findActiveDefaultsByType ?? classificationRulesRepository.findActiveDefaultsByType;
 
   if (typeof ruleOrContext !== 'object' || ruleOrContext === null) {
     const parsedRuleId = Number(ruleOrContext);
@@ -71,10 +61,6 @@ export const resolveClassificationRule = async (ruleOrContext, options = {}) => 
     administrativeAreaId = null,
   } = ruleOrContext;
 
-  if (deviceId === null && (!Number.isInteger(Number(administrativeAreaId)) || Number(administrativeAreaId) <= 0)) {
-    return null;
-  }
-
   const candidates =
     deviceId !== null
       ? [{ deviceId }]
@@ -88,10 +74,33 @@ export const resolveClassificationRule = async (ruleOrContext, options = {}) => 
       continue;
     }
 
-    const rule = await findActiveByScope(candidate);
-    if (rule) {
-      return assertActiveRule(rule);
+    const found = await findActiveByScope(candidate);
+    const matches = Array.isArray(found) ? found : found ? [found] : [];
+    if (matches.length > 1) {
+      throw new AppError(
+        'Hay varias reglas de clasificación para este alcance; revise su configuración.',
+        409,
+        'AMBIGUOUS_CLASSIFICATION_RULE'
+      );
     }
+    if (matches.length === 1) {
+      return assertActiveRule(matches[0]);
+    }
+  }
+
+  if (deviceId === null) {
+    const assetType = Number(assetTypeId);
+    if (!Number.isInteger(assetType) || assetType <= 0) return null;
+    const found = await findActiveDefaultsByType({ assetTypeId: assetType, extensionId });
+    const matches = Array.isArray(found) ? found : found ? [found] : [];
+    if (matches.length > 1) {
+      throw new AppError(
+        'Hay varias reglas predeterminadas para este alcance; revise su configuración.',
+        409,
+        'AMBIGUOUS_CLASSIFICATION_RULE'
+      );
+    }
+    if (matches.length === 1) return assertActiveRule(matches[0]);
   }
 
   return null;

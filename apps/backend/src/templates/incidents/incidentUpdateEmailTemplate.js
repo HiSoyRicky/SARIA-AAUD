@@ -1,5 +1,7 @@
 // incidentUpdateEmailTemplate.js
 
+import { escapeHtml, escapeUrlAttribute } from './html.js';
+
 function formatPanamaDate(date) {
   if (!date) {
     return 'N/A';
@@ -49,46 +51,46 @@ function buildAssignmentIncidentEmail({
                 ">Incidencia Asignada</h2>
 
                 <p style="font-size: 16px; color: #374151;">
-                    Hola ${technicianName}, se te ha asignado una nueva incidencia:
+                    Hola ${escapeHtml(technicianName)}, se te ha asignado una nueva incidencia:
                 </p>
 
                 <table style="width: 100%; margin-top: 20px; border-collapse: collapse;">
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Incidencia N°:</td>
-                        <td style="padding: 8px;">${formattedTicket}</td>
+                        <td style="padding: 8px;">${escapeHtml(formattedTicket)}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Reportado por:</td>
-                        <td style="padding: 8px;">${incident.reporter_name}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.reporter_name || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Ubicación:</td>
-                        <td style="padding: 8px;">${incident.ubications?.name}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.ubications?.name || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Departamento:</td>
-                        <td style="padding: 8px;">${incident.departments?.name}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.departments?.name || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Categoría:</td>
-                        <td style="padding: 8px;">${incident.categories?.name}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.categories?.name || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Otra categoría:</td>
-                        <td style="padding: 8px;">${incident.other_category_detail || 'N/A'}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.other_category_detail || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Descripción:</td>
-                        <td style="padding: 8px;">${incident.description}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.description || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Fecha de creación:</td>
-                        <td style="padding: 8px;">${formatPanamaDate(incident.creation_date)}</td>
+                        <td style="padding: 8px;">${escapeHtml(formatPanamaDate(incident.creation_date))}</td>
                     </tr>
                 </table>
 
                 <div style="text-align: center; margin: 30px 0;">
-                    <a href="${privateViewUrl}" style="
+                    <a href="${escapeUrlAttribute(privateViewUrl)}" style="
                         display: inline-block;
                         padding: 12px 25px;
                         background-color: #2563eb;
@@ -97,7 +99,7 @@ function buildAssignmentIncidentEmail({
                         border-radius: 8px;
                         font-weight: bold;
                         transition: background-color 0.3s ease;
-                    " onmouseover="this.style.backgroundColor='#1e40af'" onmouseout="this.style.backgroundColor='#2563eb'">
+                    ">
                         Ver incidencia
                     </a>
                 </div>
@@ -135,54 +137,54 @@ function buildResolvedIncidentEmail({ incident, formattedTicket, publicViewUrl, 
                 ">Incidencia Resuelta</h2>
 
                 <p style="font-size: 16px; color: #374151;">
-                    Hola ${reporterName}, tu incidencia ha sido resuelta:
+                    Hola ${escapeHtml(reporterName)}, tu incidencia ha sido resuelta:
                 </p>
 
                 <table style="width: 100%; margin-top: 20px; border-collapse: collapse;">
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Incidencia N°:</td>
-                        <td style="padding: 8px;">${formattedTicket}</td>
+                        <td style="padding: 8px;">${escapeHtml(formattedTicket)}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Reportado por:</td>
-                        <td style="padding: 8px;">${incident.reporter_name}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.reporter_name || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Ubicación:</td>
-                        <td style="padding: 8px;">${incident.ubications?.name}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.ubications?.name || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Departamento:</td>
-                        <td style="padding: 8px;">${incident.departments?.name}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.departments?.name || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Categoría:</td>
-                        <td style="padding: 8px;">${incident.categories?.name}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.categories?.name || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Otra categoría:</td>
-                        <td style="padding: 8px;">${incident.other_category_detail || 'N/A'}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.other_category_detail || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Descripción:</td>
-                        <td style="padding: 8px;">${incident.description}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.description || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Fecha de creación:</td>
-                        <td style="padding: 8px;">${formatPanamaDate(incident.creation_date)}</td>
+                        <td style="padding: 8px;">${escapeHtml(formatPanamaDate(incident.creation_date))}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Solución:</td>
-                        <td style="padding: 8px;">${incident.solution}</td>
+                        <td style="padding: 8px;">${escapeHtml(incident.solution || 'N/A')}</td>
                     </tr>
                     <tr>
                         <td style="padding: 8px; font-weight: bold;">Fecha de solución:</td>
-                        <td style="padding: 8px;">${formatPanamaDate(incident.solution_date)}</td>
+                        <td style="padding: 8px;">${escapeHtml(formatPanamaDate(incident.solution_date))}</td>
                     </tr>
                 </table>
 
                 <div style="text-align: center; margin: 30px 0;">
-                    <a href="${publicViewUrl}" style="
+                    <a href="${escapeUrlAttribute(publicViewUrl)}" style="
                         display: inline-block;
                         padding: 12px 25px;
                         background-color: #2563eb;
@@ -191,7 +193,7 @@ function buildResolvedIncidentEmail({ incident, formattedTicket, publicViewUrl, 
                         border-radius: 8px;
                         font-weight: bold;
                         transition: background-color 0.3s ease;
-                    " onmouseover="this.style.backgroundColor='#1e40af'" onmouseout="this.style.backgroundColor='#2563eb'">
+                    ">
                         Ver incidencia
                     </a>
                 </div>

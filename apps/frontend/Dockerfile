@@ -1,22 +1,27 @@
 FROM node:22-alpine AS builder
 
-WORKDIR /app
+WORKDIR /workspace
 
-COPY apps/frontend/package*.json ./
-RUN npm install
+# Use the same workspace lockfile as local and CI installs.
+COPY package.json package-lock.json ./
+COPY apps/backend/package.json ./apps/backend/package.json
+COPY apps/frontend/package.json ./apps/frontend/package.json
+RUN npm ci --workspace apps/frontend --include-workspace-root=false
 
-COPY apps/frontend ./
-RUN npm run build
-# El resultado queda en /app/dist
+COPY apps/frontend ./apps/frontend
+RUN npm run build --workspace apps/frontend
 
 FROM nginx:alpine
 
-# Copiamos el build al nginx del contenedor
-COPY --from=builder /app/dist /usr/share/nginx/html
-
-# Configuración de nginx interno del contenedor
+COPY --from=builder /workspace/apps/frontend/dist /usr/share/nginx/html
 COPY infrastructure/docker/default.conf /etc/nginx/conf.d/default.conf
 
-EXPOSE 80
+# Nginx only serves static files and proxies requests; it does not need root.
+RUN mkdir -p /var/cache/nginx /var/run \
+    && touch /var/run/nginx.pid \
+    && chown -R 101:101 /var/cache/nginx /var/run /usr/share/nginx/html
 
+USER 101:101
+
+EXPOSE 8080
 CMD ["nginx", "-g", "daemon off;"]

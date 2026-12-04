@@ -1,6 +1,6 @@
 // tabs.jsx
 
-export function Tabs({ value, onValueChange, children }) {
+export function Tabs({ children }) {
   return <div>{children}</div>;
 }
 

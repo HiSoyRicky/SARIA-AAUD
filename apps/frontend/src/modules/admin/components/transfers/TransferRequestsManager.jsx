@@ -5,7 +5,7 @@ import { Inventory } from '@/modules/inventory/devices/services/inventory.api';
 import TransferPrint from '@/shared/components/Print/DeviceTransferPrint';
 import { formatDateTime, formatDateToDDMMYYYY } from '@/shared/utils/formatDate';
 import { CheckCircle2, Printer, RefreshCw, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useReactToPrint } from 'react-to-print';
 import useAuth from '../../../../shared/hooks/useAuth';
 import ModalLayer from '@/shared/components/ui/ModalLayer';
@@ -88,7 +88,7 @@ export default function TransferRequestsManager() {
     },
   });
 
-  const loadRequests = async () => {
+  const loadRequests = useCallback(async () => {
     try {
       setLoading(true);
       const response = await Inventory.fetchTransferRequests({ status });
@@ -99,11 +99,11 @@ export default function TransferRequestsManager() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [addNotification, status]);
 
   useEffect(() => {
     void loadRequests();
-  }, [status]);
+  }, [loadRequests]);
 
   const pendingCount = useMemo(
     () => requests.filter((item) => item.status === 'PENDING').length,

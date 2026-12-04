@@ -346,18 +346,18 @@ export const listMine = async (user) =>
     })
   );
 
-export const listAll = async ({ status } = {}) =>
-  addDisplayData(
-    await prisma.creation_requests.findMany({
-      where:
-        status && ['PENDING', 'PROCESSING', 'APPROVED', 'REJECTED'].includes(status)
-          ? { status }
-          : {},
-      include: requestInclude,
-      orderBy: { requested_at: 'asc' },
-      take: 300,
-    })
-  );
+export const buildListAllQuery = ({ status } = {}) => ({
+  where:
+    status && ['PENDING', 'PROCESSING', 'APPROVED', 'REJECTED'].includes(status)
+      ? { status }
+      : {},
+  include: requestInclude,
+  orderBy: { requested_at: 'desc' },
+  take: 300,
+});
+
+export const listAll = async (filters) =>
+  addDisplayData(await prisma.creation_requests.findMany(buildListAllQuery(filters)));
 
 export const approve = async (idParam, reviewer) => {
   const id = Number(idParam);

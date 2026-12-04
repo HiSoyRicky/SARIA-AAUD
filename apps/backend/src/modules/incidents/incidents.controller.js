@@ -14,6 +14,7 @@ export const getById = catchAsync(async (req, res) => {
 });
 
 export const getPublicByToken = catchAsync(async (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
   const { token } = req.params;
 
   try {
@@ -30,7 +31,7 @@ export const getPublicByToken = catchAsync(async (req, res, next) => {
 
     return res.json({ success: true, data: incident });
   } catch (err) {
-    if (err.name === 'JsonWebTokenError') {
+    if (err.name === 'JsonWebTokenError' || err.name === 'TokenExpiredError') {
       return res.status(400).json({
         success: false,
         code: 'INVALID_TOKEN',

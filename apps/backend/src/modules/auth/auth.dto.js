@@ -23,8 +23,8 @@ export const mapRegisterResponse = (user) => ({
   usuario: mapRegisterUser(user),
 });
 
-export const mapLoginResponse = (user, token, permissions = []) => ({
+export const mapLoginResponse = (user, permissions = [], csrfToken) => ({
   mensaje: 'Login exitoso',
   usuario: mapLoginUser(user, permissions),
-  token,
+  csrfToken,
 });

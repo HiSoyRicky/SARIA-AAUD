@@ -7,14 +7,16 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "lint": "eslint src",
+    "test": "node --test",
+    "test:e2e": "node --input-type=module < test/e2e/authenticated-inventory.e2e"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",
     "axios": "^1.20.0",
     "exceljs": "^4.4.0",
     "file-saver": "^2.0.5",
-    "jwt-decode": "^4.0.0",
     "lucide-react": "^0.536.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
@@ -22,7 +24,6 @@
     "react-router-dom": "^7.18.4",
     "react-to-print": "^3.3.0",
     "react-toastify": "^11.0.5",
-    "react-transition-group": "^4.4.5",
     "recharts": "^3.1.2",
     "socket.io-client": "^4.8.4",
     "uuid": "^14.0.2",

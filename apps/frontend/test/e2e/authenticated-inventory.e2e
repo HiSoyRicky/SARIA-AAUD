@@ -1,0 +1,1864 @@
+import { Buffer } from 'node:buffer';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { log } from 'node:console';
+import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import process from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createServer } from 'node:net';
+import { get as httpGet } from 'node:http';
+import { readdirSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL, URL } from 'node:url';
+
+const frontendDirectory = process.cwd();
+const backendDirectory = resolve(frontendDirectory, '../backend');
+const repositoryDirectory = resolve(backendDirectory, '../..');
+const backendPackage = join(backendDirectory, 'package.json');
+const frontendPackage = join(frontendDirectory, 'package.json');
+const backendEntry = join(backendDirectory, 'src/Server.js');
+const { validateDisposableDatabaseUrl } = await import(
+  pathToFileURL(join(backendDirectory, 'scripts/postgres-integration-safety.js')).href
+);
+
+const databaseUrl = process.env.AAUD_TEST_DATABASE_URL;
+if (!databaseUrl) {
+  throw new Error('Define AAUD_TEST_DATABASE_URL para la base PostgreSQL desechable aaud_test.');
+}
+validateDisposableDatabaseUrl(databaseUrl);
+if (process.env.DATABASE_URL && process.env.DATABASE_URL !== databaseUrl) {
+  throw new Error('DATABASE_URL no coincide con AAUD_TEST_DATABASE_URL; no se inicia el E2E.');
+}
+
+const inheritedEnvironment = Object.fromEntries(
+  ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'SystemRoot', 'WINDIR']
+    .filter((key) => process.env[key])
+    .map((key) => [key, process.env[key]])
+);
+
+function allocatePort() {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close((error) => (error ? reject(error) : resolvePort(port)));
+    });
+  });
+}
+
+function findPlaywrightCli() {
+  const candidates = [];
+  if (process.env.PLAYWRIGHT_CLI) candidates.push(process.env.PLAYWRIGHT_CLI);
+
+  const onPath = spawnSync('which', ['playwright-cli'], { encoding: 'utf8' });
+  if (onPath.status === 0) candidates.push(onPath.stdout.trim());
+
+  const npxCache = join(homedir(), '.npm', '_npx');
+  if (existsSync(npxCache)) {
+    for (const entry of readdirSync(npxCache)) {
+      candidates.push(join(npxCache, entry, 'node_modules/@playwright/cli/playwright-cli.js'));
+    }
+  }
+
+  return candidates.find((candidate) => candidate && existsSync(candidate));
+}
+
+function createBrowserType() {
+  const cliPath = findPlaywrightCli();
+  if (!cliPath) {
+    throw new Error('No se encontró Playwright CLI local; no se descargan dependencias en E2E.');
+  }
+
+  const requireFromCli = createRequire(cliPath);
+  const { chromium } = requireFromCli('playwright');
+  if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
+    const localBrowsersPath = join(homedir(), '.cache', 'ms-playwright');
+    if (existsSync(localBrowsersPath)) process.env.PLAYWRIGHT_BROWSERS_PATH = localBrowsersPath;
+  }
+  const executablePath = chromium.executablePath();
+  if (!existsSync(executablePath)) {
+    throw new Error(`Chromium de Playwright no está instalado localmente: ${executablePath}`);
+  }
+  return chromium;
+}
+
+function buildBackendPreloadUrl({ dotenvPath }) {
+  const dotenvUrl = pathToFileURL(dotenvPath).href;
+  const safetyUrl = pathToFileURL(join(backendDirectory, 'scripts/postgres-integration-safety.js')).href;
+  const source = `
+import dotenv from ${JSON.stringify(dotenvUrl)};
+import process from 'node:process';
+import { URL } from 'node:url';
+import { validateDisposableDatabaseUrl } from ${JSON.stringify(safetyUrl)};
+
+if (process.env.NODE_ENV === 'production') throw new Error('E2E deshabilitado en producción.');
+const databaseUrl = validateDisposableDatabaseUrl(process.env.AAUD_TEST_DATABASE_URL);
+if (process.env.DATABASE_URL !== databaseUrl) {
+  throw new Error('La URL de base del backend no coincide con aaud_test.');
+}
+const backendPort = Number(process.env.AAUD_E2E_BACKEND_PORT);
+if (!Number.isInteger(backendPort) || backendPort < 1 || backendPort > 65535) {
+  throw new Error('Puerto backend E2E inválido.');
+}
+const frontendUrl = new URL(process.env.AAUD_E2E_FRONTEND_URL);
+if (frontendUrl.protocol !== 'http:' || frontendUrl.hostname !== '127.0.0.1') {
+  throw new Error('El frontend E2E debe utilizar loopback HTTP.');
+}
+process.env.NODE_ENV = 'test';
+const jwtSecret = String(process.env.AAUD_E2E_JWT_SECRET || '');
+if (jwtSecret.length < 32) throw new Error('Secreto JWT temporal E2E inválido.');
+process.env.JWT_SECRET = jwtSecret;
+delete process.env.AAUD_E2E_JWT_SECRET;
+process.env.HOST = '127.0.0.1';
+process.env.PORT = String(backendPort);
+process.env.TRUST_PROXY_HOPS = '0';
+process.env.FRONTEND_BASE_URL = frontendUrl.href.replace(/\\/$/, '');
+process.env.API_PUBLIC_URL = process.env.FRONTEND_BASE_URL;
+dotenv.config = () => ({ parsed: {} });
+`;
+  return `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+}
+
+function startProcess(command, args, options) {
+  const child = spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+  const output = [];
+  const capture = (chunk) => {
+    output.push(chunk.toString());
+    while (output.length > 80) output.shift();
+  };
+  child.stdout.on('data', capture);
+  child.stderr.on('data', capture);
+  child.recentOutput = () => output.join('');
+  return child;
+}
+
+async function stopProcess(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  child.kill('SIGTERM');
+  const exited = await Promise.race([
+    new Promise((resolveExit) => child.once('exit', () => resolveExit(true))),
+    delay(5000, false),
+  ]);
+  if (!exited && child.exitCode === null) child.kill('SIGKILL');
+}
+
+async function waitForHttp(url, child, expectedStatus = 200) {
+  const deadline = Date.now() + 60_000;
+  let lastError;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(`Proceso terminó antes de servir ${url}.\n${child.recentOutput()}`);
+    }
+    try {
+      const status = await new Promise((resolveStatus, reject) => {
+        const request = httpGet(url, (response) => {
+          response.resume();
+          resolveStatus(response.statusCode || 0);
+        });
+        request.setTimeout(1500, () => request.destroy(new Error('timeout')));
+        request.once('error', reject);
+      });
+      if (status === expectedStatus) return status;
+      lastError = new Error(`HTTP ${status} en ${url}`);
+    } catch (error) {
+      lastError = error;
+    }
+    await delay(250);
+  }
+  throw new Error(`No respondió ${url}: ${lastError?.message || 'timeout'}\n${child.recentOutput()}`);
+}
+
+async function grantRolePermissions(prisma, fixture, roleId, permissionPairs) {
+  const permissionIds = [];
+  for (const [module, action] of permissionPairs) {
+    let permission = await prisma.permissions.findUnique({
+      where: { module_action: { module, action } },
+    });
+    if (!permission) {
+      permission = await prisma.permissions.create({ data: { module, action } });
+      fixture.permissionIdsCreated.push(permission.id);
+    }
+    permissionIds.push(permission.id);
+  }
+  if (permissionIds.length) {
+    const existingLinks = await prisma.role_permissions.findMany({
+      where: { id_role: roleId, id_permission: { in: permissionIds } },
+      select: { id_permission: true },
+    });
+    const existingPermissionIds = new Set(existingLinks.map(({ id_permission }) => id_permission));
+    fixture.rolePermissionLinksCreated ??= [];
+    fixture.rolePermissionLinksCreated.push(
+      ...permissionIds
+        .filter((id_permission) => !existingPermissionIds.has(id_permission))
+        .map((id_permission) => ({ id_role: roleId, id_permission }))
+    );
+    await prisma.role_permissions.createMany({
+      data: permissionIds.map((id_permission) => ({ id_permission, id_role: roleId })),
+      skipDuplicates: true,
+    });
+  }
+}
+
+async function seedFixture(prisma, bcrypt, fixture) {
+  const databaseRows = await prisma.$queryRaw`SELECT current_database() AS name`;
+  assert.equal(databaseRows[0]?.name, 'aaud_test', 'La conexión debe apuntar a aaud_test.');
+
+  const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  fixture.suffix = suffix;
+  const role = await prisma.roles.create({ data: { name: 'e2e-admin-' + suffix } });
+  fixture.roleId = role.id;
+  fixture.roleCreated = true;
+
+  const permissionPairs = [
+    ['admin.panel', 'read'],
+    ['users', 'read'],
+    ['inventory', 'read'],
+    ['inventory', 'update'],
+    ['inventory_assets', 'manage_all'],
+    ['inventory_transfers', 'create'],
+    ['inventory_transfers', 'read_own'],
+    ['inventory_transfers', 'read_all'],
+    ['inventory_transfers', 'review'],
+    ['creation_requests', 'review'],
+    ['incidents', 'create'],
+    ['brands', 'create'],
+    ['brands', 'update'],
+    ['brands', 'delete'],
+    ['toners', 'read'],
+    ['toner_movements', 'read'],
+    ['toner_movements', 'create'],
+    ['devices', 'read'],
+    ['brands', 'read'],
+    ['models', 'read'],
+    ['status', 'read'],
+    ['warehouse_items', 'read'],
+    ['warehouse_stock', 'read'],
+    ['warehouse_movements', 'read'],
+    ['warehouse_movements', 'create'],
+    ['ubications', 'read'],
+    ['departments', 'read'],
+  ];
+  await grantRolePermissions(prisma, fixture, role.id, permissionPairs);
+
+  const hashedPassword = await bcrypt.hash(`E2E-only-${suffix}-Password`, 6);
+  let technicianRole = await prisma.roles.findUnique({ where: { id: 2 } });
+  if (!technicianRole) {
+    technicianRole = await prisma.roles.create({ data: { id: 2, name: `e2e-tecnico-${suffix}` } });
+    fixture.technicianRoleCreated = true;
+  }
+  fixture.technicianRoleId = technicianRole.id;
+  await grantRolePermissions(prisma, fixture, technicianRole.id, [
+    ['incidents', 'read'],
+    ['incidents', 'update'],
+    ['inventory', 'read'],
+  ]);
+  const user = await prisma.users.create({
+    data: {
+      nombre_completo: `E2E ${suffix}`,
+      username: `e2e-${suffix}`,
+      password: hashedPassword,
+      id_rol: role.id,
+      active: true,
+      must_change_password: false,
+    },
+  });
+  fixture.userId = user.id;
+  const technician = await prisma.users.create({
+    data: {
+      nombre_completo: `E2E Técnico ${suffix}`,
+      username: `e2e-tecnico-${suffix}`,
+      password: hashedPassword,
+      id_rol: technicianRole.id,
+      active: true,
+      must_change_password: false,
+    },
+  });
+  fixture.technicianId = technician.id;
+  fixture.technicianUsername = technician.username;
+  fixture.technicianName = technician.nombre_completo;
+  fixture.password = `E2E-only-${suffix}-Password`;
+  const creationRequester = await prisma.users.create({
+    data: {
+      nombre_completo: 'E2E Solicitante ' + suffix,
+      username: 'e2e-requester-' + suffix,
+      password: hashedPassword,
+      id_rol: role.id,
+      active: true,
+      must_change_password: false,
+    },
+  });
+  fixture.creationRequesterId = creationRequester.id;
+
+  const location = await prisma.ubications.create({ data: { name: `E2E ${suffix}` } });
+  fixture.locationId = location.id;
+  const department = await prisma.departments.create({
+    data: { name: `E2E ${suffix}`, id_ubication: location.id },
+  });
+  fixture.departmentId = department.id;
+  await prisma.users.update({
+    where: { id: user.id },
+    data: { id_ubication: location.id, id_department: department.id },
+  });
+  await prisma.users.update({
+    where: { id: technician.id },
+    data: { id_ubication: location.id, id_department: department.id },
+  });
+
+  const publicCategory = await prisma.categories.create({
+    data: { name: `E2E Soporte ${suffix}` },
+  });
+  fixture.incidentCategoryId = publicCategory.id;
+  const tonerIncidentCategory = await prisma.categories.create({
+    data: { name: `E2E Solicitud de tóner ${suffix}` },
+  });
+  fixture.tonerIncidentCategoryId = tonerIncidentCategory.id;
+  let publicIncidentActor = await prisma.users.findUnique({
+    where: { id: 2 },
+    select: { id: true, active: true },
+  });
+  if (!publicIncidentActor) {
+    publicIncidentActor = await prisma.users.create({
+      data: {
+        id: 2,
+        nombre_completo: `E2E Actor ${suffix}`,
+        username: `e2e-actor-${suffix}`,
+        password: hashedPassword,
+        id_rol: role.id,
+        active: true,
+        must_change_password: false,
+      },
+    });
+    fixture.publicIncidentActorId = publicIncidentActor.id;
+  }
+  assert.equal(publicIncidentActor.active, true, 'El actor de incidencia de aaud_test debe estar activo.');
+  await prisma.$executeRaw`
+    SELECT setval(
+      pg_get_serial_sequence('users', 'id'),
+      GREATEST((SELECT COALESCE(MAX(id), 1) FROM users), 1),
+      true
+    )
+  `;
+
+  let warehouseLocation = await prisma.ubications.findFirst({
+    where: { name: { equals: 'Carrasquilla', mode: 'insensitive' } },
+  });
+  if (!warehouseLocation) {
+    warehouseLocation = await prisma.ubications.create({ data: { name: 'Carrasquilla' } });
+    fixture.warehouseLocationCreated = true;
+  }
+  fixture.warehouseLocationId = warehouseLocation.id;
+  fixture.warehouseStockLocationId = warehouseLocation.id;
+  let warehouseDepartment = await prisma.departments.findFirst({
+    where: {
+      name: { equals: 'Almacén', mode: 'insensitive' },
+      ubications: { name: { equals: 'Carrasquilla', mode: 'insensitive' } },
+    },
+    orderBy: { id: 'asc' },
+  });
+  if (!warehouseDepartment) {
+    warehouseDepartment = await prisma.departments.create({
+      data: { name: 'Almacén', id_ubication: warehouseLocation.id },
+    });
+    fixture.warehouseDepartmentCreated = true;
+  }
+  fixture.warehouseDepartmentId = warehouseDepartment.id;
+  const warehouseItem = await prisma.warehouseItem.create({
+    data: {
+      code: `E2E-WH-${suffix}`,
+      name: `Insumo E2E ${suffix}`,
+      unit: 'unidad',
+      category: 'Pruebas automatizadas',
+      min_stock: 0,
+    },
+  });
+  fixture.warehouseItemId = warehouseItem.id;
+
+  const assetType = await prisma.inventory_asset_types.findUnique({ where: { code: 'TECHNOLOGY' } });
+  assert.ok(assetType?.active, 'El catálogo sembrado debe incluir el tipo tecnológico activo.');
+  fixture.assetTypeId = assetType.id;
+  const extension = await prisma.inventory_asset_extensions.findUnique({ where: { code: 'DEVICES' } });
+  assert.ok(extension?.active, 'El catálogo sembrado debe incluir la extensión de dispositivos activa.');
+  fixture.extensionId = extension.id;
+  const classification = await prisma.inventory_asset_classifications.create({
+    data: {
+      code_new: '12040323',
+      description: `E2E clasificación ${suffix}`,
+      level: 3,
+      is_assignable: true,
+      source: 'AAUD E2E',
+      source_version: suffix,
+    },
+  });
+  fixture.classificationId = classification.id;
+  const replacementClassification = await prisma.inventory_asset_classifications.create({
+    data: {
+      code_new: '12040324',
+      description: `E2E reemplazo ${suffix}`,
+      level: 3,
+      is_assignable: true,
+      source: 'AAUD E2E',
+      source_version: suffix,
+    },
+  });
+  fixture.replacementClassificationId = replacementClassification.id;
+  const administrativeArea = await prisma.inventory_administrative_areas.create({
+    data: { name: `E2E ${suffix}` },
+  });
+  fixture.administrativeAreaId = administrativeArea.id;
+  const device = await prisma.devices.create({ data: { name: `E2E ${suffix}` } });
+  fixture.deviceId = device.id;
+  const brand = await prisma.brands.create({
+    data: { name: `E2E ${suffix}`, catalog_type: 'TECHNOLOGY' },
+  });
+  fixture.brandId = brand.id;
+  const model = await prisma.models.create({
+    data: { name: `E2E ${suffix}`, id_brand: brand.id, id_device: device.id },
+  });
+  fixture.modelId = model.id;
+  const replacementDevice = await prisma.devices.create({ data: { name: `E2E reemplazo ${suffix}` } });
+  fixture.replacementDeviceId = replacementDevice.id;
+  const replacementBrand = await prisma.brands.create({
+    data: { name: `E2E reemplazo ${suffix}`, catalog_type: 'TECHNOLOGY' },
+  });
+  fixture.replacementBrandId = replacementBrand.id;
+  const replacementModel = await prisma.models.create({
+    data: {
+      name: `E2E reemplazo ${suffix}`,
+      id_brand: replacementBrand.id,
+      id_device: replacementDevice.id,
+    },
+  });
+  fixture.replacementModelId = replacementModel.id;
+  const classificationRule = await prisma.inventory_asset_classification_rules.create({
+    data: {
+      device_id: device.id,
+      classification_id: classification.id,
+      asset_type_id: assetType.id,
+      extension_id: extension.id,
+      administrative_area_id: administrativeArea.id,
+      active: true,
+      is_default: false,
+    },
+  });
+  fixture.classificationRuleId = classificationRule.id;
+  const replacementClassificationRule = await prisma.inventory_asset_classification_rules.create({
+    data: {
+      device_id: replacementDevice.id,
+      classification_id: replacementClassification.id,
+      asset_type_id: assetType.id,
+      extension_id: extension.id,
+      administrative_area_id: administrativeArea.id,
+      active: true,
+      is_default: false,
+    },
+  });
+  fixture.replacementClassificationRuleId = replacementClassificationRule.id;
+
+  fixture.statusIdsCreated = [];
+  for (const [id, name] of [[1, 'Pendiente'], [2, 'Asignado'], [3, 'Resuelto']]) {
+    const existingStatus = await prisma.status.findUnique({ where: { id } });
+    if (!existingStatus) {
+      await prisma.status.create({ data: { id, name: `E2E ${name} ${suffix}` } });
+      fixture.statusIdsCreated.push(id);
+    }
+  }
+  const pendingStatusId = 1;
+  await prisma.$executeRaw`
+    SELECT setval(
+      pg_get_serial_sequence('status', 'id'),
+      GREATEST((SELECT COALESCE(MAX(id), 1) FROM status), 1),
+      true
+    )
+  `;
+  const item = await prisma.inventory_items.create({
+    data: {
+      tag: `E2E-${suffix}`,
+      asset_type_id: assetType.id,
+      extension_id: extension.id,
+      asset_classification_rule_id: classificationRule.id,
+      id_status: pendingStatusId,
+      id_ubication: location.id,
+      id_department: department.id,
+      id_administrative_area: administrativeArea.id,
+      created_by: user.id,
+      observation: 'E2E fixture inicial',
+    },
+  });
+  fixture.itemId = item.id;
+  await prisma.inventory_item_devices.create({
+    data: {
+      item_id: item.id,
+      id_device: device.id,
+      id_brand: brand.id,
+      id_model: model.id,
+      serie: `E2E-${suffix}`,
+    },
+  });
+
+  let printerDevice = await prisma.devices.findUnique({ where: { name: 'Impresora' } });
+  if (!printerDevice) {
+    printerDevice = await prisma.devices.create({ data: { name: 'Impresora' } });
+    fixture.createdPrinterDevice = true;
+  }
+  fixture.printerDeviceId = printerDevice.id;
+  const printerModel = await prisma.models.create({
+    data: { name: `E2E Impresora ${suffix}`, id_brand: brand.id, id_device: printerDevice.id },
+  });
+  fixture.printerModelId = printerModel.id;
+  const printerRule = await prisma.inventory_asset_classification_rules.create({
+    data: {
+      classification_id: classification.id,
+      asset_type_id: assetType.id,
+      extension_id: extension.id,
+      administrative_area_id: administrativeArea.id,
+      active: true,
+      is_default: false,
+    },
+  });
+  fixture.printerRuleId = printerRule.id;
+  const printerItem = await prisma.inventory_items.create({
+    data: {
+      tag: `E2E-IMP-${suffix}`,
+      asset_type_id: assetType.id,
+      extension_id: extension.id,
+      asset_classification_rule_id: printerRule.id,
+      id_status: pendingStatusId,
+      id_ubication: location.id,
+      id_department: department.id,
+      id_administrative_area: administrativeArea.id,
+      created_by: user.id,
+      observation: 'Impresora central sintética E2E',
+    },
+  });
+  fixture.printerItemId = printerItem.id;
+  fixture.printerTag = printerItem.tag;
+  const printerItemDevice = await prisma.inventory_item_devices.create({
+    data: {
+      item_id: printerItem.id,
+      id_device: printerDevice.id,
+      id_brand: brand.id,
+      id_model: printerModel.id,
+      serie: `E2E-IMP-${suffix}`,
+      ip: null,
+    },
+  });
+  fixture.printerItemDeviceId = printerItemDevice.id;
+  const toner = await prisma.toners.create({
+    data: {
+      color: 'BLACK',
+      toner_model: `E2E-${suffix.slice(-10)}`,
+      id_printer_model: printerModel.id,
+    },
+  });
+  fixture.tonerId = toner.id;
+  fixture.tonerModel = toner.toner_model;
+  await prisma.toner_stock.create({ data: { id_toner: toner.id, quantity: 8 } });
+
+  const propertyType = await prisma.inventory_asset_types.findUnique({ where: { code: 'PROPERTY' } });
+  const propertyExtension = await prisma.inventory_asset_extensions.findUnique({
+    where: { code: 'PROPERTIES' },
+  });
+  const propertyClassification = await prisma.inventory_asset_classifications.findFirst({
+    where: { code_new: '12040101' },
+  });
+  assert.ok(propertyType?.active && propertyExtension?.active && propertyClassification,
+    'El seed debe incluir el tipo, la extensión y la clasificación de propiedad.');
+  const propertyRule = await prisma.inventory_asset_classification_rules.create({
+    data: {
+      classification_id: propertyClassification.id,
+      asset_type_id: propertyType.id,
+      extension_id: propertyExtension.id,
+      administrative_area_id: administrativeArea.id,
+      active: true,
+      is_default: false,
+    },
+  });
+  fixture.propertyRuleId = propertyRule.id;
+  const propertyItem = await prisma.inventory_items.create({
+    data: {
+      tag: `E2E-PROP-${suffix}`,
+      asset_type_id: propertyType.id,
+      extension_id: propertyExtension.id,
+      asset_classification_rule_id: propertyRule.id,
+      id_status: pendingStatusId,
+      id_ubication: location.id,
+      id_department: department.id,
+      id_administrative_area: administrativeArea.id,
+      created_by: user.id,
+      observation: 'Propiedad sintética fuera del alcance tecnológico',
+    },
+  });
+  fixture.propertyItemId = propertyItem.id;
+  fixture.propertyTag = propertyItem.tag;
+
+  await prisma.activity_logs.createMany({
+    data: Array.from({ length: 26 }, (_, index) => ({
+      entity_type: 'BD_INVENTORY',
+      entity_id: item.id,
+      action: 'UPDATE',
+      old_values: { e2e_marker: 'antes' },
+      new_values: { e2e_marker: `pagination-${index + 1}` },
+      user_id: user.id,
+      source: 'e2e.pagination',
+      created_at: new Date(Date.now() - 120_000 + index * 1_000),
+    })),
+  });
+
+  fixture.username = user.username;
+  fixture.password = `E2E-only-${suffix}-Password`;
+  fixture.tag = item.tag;
+  fixture.warehouseCode = warehouseItem.code;
+  fixture.warehouseName = warehouseItem.name;
+  fixture.activityUserName = user.nombre_completo;
+}
+
+async function cleanupFixture(prisma, fixture) {
+  if (!fixture) return;
+
+  if (fixture.creationRequestIds?.length) {
+    await prisma.creation_requests.deleteMany({
+      where: { id: { in: fixture.creationRequestIds } },
+    });
+  }
+  if (fixture.createdBrandNames?.length) {
+    await prisma.brands.deleteMany({
+      where: { name: { in: fixture.createdBrandNames } },
+    });
+  }
+
+  const warehouseMovementIds = fixture.warehouseItemId
+    ? await prisma.warehouseMovement.findMany({
+        where: { item_id: fixture.warehouseItemId },
+        select: { id: true },
+      })
+    : [];
+  const warehouseStockIds = fixture.warehouseItemId
+    ? await prisma.warehouseStock.findMany({
+        where: { item_id: fixture.warehouseItemId },
+        select: { id: true },
+      })
+    : [];
+  const tonerMovementIds = fixture.tonerId
+    ? await prisma.toner_movements.findMany({
+        where: { id_toner: fixture.tonerId },
+        select: { id: true },
+      })
+    : [];
+
+  const incidentCategoryIds = [fixture.incidentCategoryId, fixture.tonerIncidentCategoryId].filter(Boolean);
+  const matchingIncidents = incidentCategoryIds.length
+    ? await prisma.bd_incidents.findMany({
+        where: { id_category: { in: incidentCategoryIds }, reporter_name: 'E2E Reporter' },
+        select: { id: true },
+      })
+    : [];
+  const cleanupIncidentIds = [
+    ...new Set([
+      ...(fixture.incidentId ? [fixture.incidentId] : []),
+      ...(fixture.authenticatedIncidentId ? [fixture.authenticatedIncidentId] : []),
+      ...matchingIncidents.map(({ id }) => id),
+    ]),
+  ];
+
+  if (
+    fixture.itemId || fixture.printerItemId || fixture.propertyItemId || fixture.userId ||
+    fixture.technicianId || fixture.creationRequesterId || fixture.publicIncidentActorId
+  ) {
+    await prisma.activity_logs.deleteMany({
+      where: {
+        OR: [
+          ...(fixture.itemId
+            ? [{ entity_type: 'BD_INVENTORY', entity_id: fixture.itemId }]
+            : []),
+          ...[fixture.printerItemId, fixture.propertyItemId]
+            .filter(Boolean)
+            .map((entity_id) => ({ entity_type: 'BD_INVENTORY', entity_id })),
+          ...(cleanupIncidentIds.length
+            ? [{ entity_type: 'BD_INCIDENTS', entity_id: { in: cleanupIncidentIds } }]
+            : []),
+          ...(tonerMovementIds.length
+            ? [{ entity_type: { in: ['TONER_MOVEMENTS', 'toner_movements'] }, entity_id: { in: tonerMovementIds.map(({ id }) => id) } }]
+            : []),
+          ...(fixture.userId ? [{ user_id: fixture.userId }] : []),
+          ...(fixture.technicianId ? [{ user_id: fixture.technicianId }] : []),
+          ...(fixture.creationRequesterId ? [{ user_id: fixture.creationRequesterId }] : []),
+          ...(fixture.publicIncidentActorId ? [{ user_id: fixture.publicIncidentActorId }] : []),
+        ],
+      },
+    });
+  }
+  const warehouseMovementEntityIds = warehouseMovementIds.map(({ id }) => id);
+  const warehouseStockEntityIds = warehouseStockIds.map(({ id }) => id);
+  const warehouseAuditFilters = [
+    ...(warehouseMovementEntityIds.length
+      ? [
+          {
+            entity_type: { in: ['warehouseMovement', 'WarehouseMovement'] },
+            entity_id: { in: warehouseMovementEntityIds },
+          },
+        ]
+      : []),
+    ...(warehouseStockEntityIds.length
+      ? [
+          {
+            entity_type: { in: ['warehouseStock', 'WarehouseStock'] },
+            entity_id: { in: warehouseStockEntityIds },
+          },
+        ]
+      : []),
+  ];
+  if (warehouseAuditFilters.length) {
+    await prisma.activity_logs.deleteMany({ where: { OR: warehouseAuditFilters } });
+  }
+  if (cleanupIncidentIds.length) {
+    await prisma.bd_incidents.deleteMany({ where: { id: { in: cleanupIncidentIds } } });
+  }
+  if (incidentCategoryIds.length) {
+    await prisma.categories.deleteMany({ where: { id: { in: incidentCategoryIds } } });
+  }
+  const fixtureItemIds = [fixture.itemId, fixture.printerItemId, fixture.propertyItemId].filter(Boolean);
+  if (fixtureItemIds.length) {
+    await prisma.inventory_transfer_requests.deleteMany({ where: { item_id: { in: fixtureItemIds } } });
+    await prisma.inventory_items.deleteMany({ where: { id: { in: fixtureItemIds } } });
+  }
+  if (fixture.tonerId) {
+    await prisma.toner_movements.deleteMany({ where: { id_toner: fixture.tonerId } });
+    await prisma.toner_stock.deleteMany({ where: { id_toner: fixture.tonerId } });
+    await prisma.toners.deleteMany({ where: { id: fixture.tonerId } });
+  }
+  if (fixture.warehouseItemId) {
+    await prisma.warehouseMovement.deleteMany({ where: { item_id: fixture.warehouseItemId } });
+    await prisma.warehouseStock.deleteMany({ where: { item_id: fixture.warehouseItemId } });
+    await prisma.warehouseItem.deleteMany({ where: { id: fixture.warehouseItemId } });
+  }
+  if (fixture.userId) {
+    await prisma.activity_logs.deleteMany({ where: { user_id: fixture.userId } });
+    await prisma.user_permissions.deleteMany({ where: { id_user: fixture.userId } });
+    await prisma.users.deleteMany({ where: { id: fixture.userId } });
+  }
+  if (fixture.creationRequesterId) {
+    await prisma.activity_logs.deleteMany({ where: { user_id: fixture.creationRequesterId } });
+    await prisma.user_permissions.deleteMany({ where: { id_user: fixture.creationRequesterId } });
+    await prisma.users.deleteMany({ where: { id: fixture.creationRequesterId } });
+  }
+  if (fixture.technicianId) {
+    await prisma.activity_logs.deleteMany({ where: { user_id: fixture.technicianId } });
+    await prisma.user_permissions.deleteMany({ where: { id_user: fixture.technicianId } });
+    await prisma.users.deleteMany({ where: { id: fixture.technicianId } });
+  }
+  if (fixture.publicIncidentActorId) {
+    await prisma.users.deleteMany({ where: { id: fixture.publicIncidentActorId } });
+  }
+  if (fixture.classificationRuleId) {
+    await prisma.inventory_asset_classification_rules.deleteMany({
+      where: { id: fixture.classificationRuleId },
+    });
+  }
+  if (fixture.replacementClassificationRuleId) {
+    await prisma.inventory_asset_classification_rules.deleteMany({
+      where: { id: fixture.replacementClassificationRuleId },
+    });
+  }
+  if (fixture.printerRuleId) {
+    await prisma.inventory_asset_classification_rules.deleteMany({
+      where: { id: fixture.printerRuleId },
+    });
+  }
+  if (fixture.propertyRuleId) {
+    await prisma.inventory_asset_classification_rules.deleteMany({
+      where: { id: fixture.propertyRuleId },
+    });
+  }
+  if (fixture.modelId) await prisma.models.deleteMany({ where: { id: fixture.modelId } });
+  if (fixture.printerModelId) await prisma.models.deleteMany({ where: { id: fixture.printerModelId } });
+  if (fixture.brandId) await prisma.brands.deleteMany({ where: { id: fixture.brandId } });
+  if (fixture.replacementModelId) {
+    await prisma.models.deleteMany({ where: { id: fixture.replacementModelId } });
+  }
+  if (fixture.replacementBrandId) {
+    await prisma.brands.deleteMany({ where: { id: fixture.replacementBrandId } });
+  }
+  if (fixture.deviceId) await prisma.devices.deleteMany({ where: { id: fixture.deviceId } });
+  if (fixture.replacementDeviceId) {
+    await prisma.devices.deleteMany({ where: { id: fixture.replacementDeviceId } });
+  }
+  if (fixture.createdPrinterDevice && fixture.printerDeviceId) {
+    await prisma.devices.deleteMany({ where: { id: fixture.printerDeviceId } });
+  }
+  if (fixture.classificationId) {
+    await prisma.inventory_asset_classifications.deleteMany({
+      where: { id: fixture.classificationId },
+    });
+  }
+  if (fixture.replacementClassificationId) {
+    await prisma.inventory_asset_classifications.deleteMany({
+      where: { id: fixture.replacementClassificationId },
+    });
+  }
+  if (fixture.administrativeAreaId) {
+    await prisma.inventory_administrative_areas.deleteMany({
+      where: { id: fixture.administrativeAreaId },
+    });
+  }
+  if (fixture.rolePermissionLinksCreated?.length) {
+    await prisma.role_permissions.deleteMany({ where: { OR: fixture.rolePermissionLinksCreated } });
+  }
+  if (fixture.roleCreated && fixture.roleId) {
+    await prisma.roles.deleteMany({ where: { id: fixture.roleId } });
+  }
+  if (fixture.technicianRoleCreated && fixture.technicianRoleId) {
+    await prisma.roles.deleteMany({ where: { id: fixture.technicianRoleId } });
+  }
+  if (fixture.permissionIdsCreated.length) {
+    await prisma.permissions.deleteMany({ where: { id: { in: fixture.permissionIdsCreated } } });
+  }
+  if (fixture.departmentId) {
+    await prisma.departments.deleteMany({ where: { id: fixture.departmentId } });
+  }
+  if (fixture.warehouseDepartmentCreated && fixture.warehouseDepartmentId) {
+    await prisma.departments.deleteMany({ where: { id: fixture.warehouseDepartmentId } });
+  }
+  if (fixture.locationId) await prisma.ubications.deleteMany({ where: { id: fixture.locationId } });
+  if (fixture.warehouseLocationCreated && fixture.warehouseLocationId) {
+    await prisma.ubications.deleteMany({ where: { id: fixture.warehouseLocationId } });
+  }
+  if (fixture.statusIdsCreated?.length) {
+    await prisma.status.deleteMany({ where: { id: { in: fixture.statusIdsCreated } } });
+  }
+}
+
+async function main() {
+  const backendRequire = createRequire(backendPackage);
+  const { PrismaClient } = backendRequire('@prisma/client');
+  const bcrypt = backendRequire('bcrypt');
+  const prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const fixture = { permissionIdsCreated: [], rolePermissionLinksCreated: [] };
+  let backend;
+  let frontend;
+  let browser;
+  let page;
+  const responseStatuses = [];
+  const warehouseBatchRequests = [];
+  const incidentListRequests = [];
+  const apiRequestFailures = [];
+  const pageErrors = [];
+  const printDispatches = [];
+
+  try {
+    await prisma.$connect();
+    await seedFixture(prisma, bcrypt, fixture);
+    const e2eJwtSecret = randomBytes(48).toString('base64url');
+    const backendPort = await allocatePort();
+    const frontendPort = await allocatePort();
+    const backendUrl = `http://127.0.0.1:${backendPort}`;
+    const frontendUrl = `http://127.0.0.1:${frontendPort}`;
+
+    const backendEnvironment = {
+      ...inheritedEnvironment,
+      AAUD_TEST_DATABASE_URL: databaseUrl,
+      DATABASE_URL: databaseUrl,
+      AAUD_E2E_BACKEND_PORT: String(backendPort),
+      AAUD_E2E_FRONTEND_URL: frontendUrl,
+      AAUD_E2E_JWT_SECRET: e2eJwtSecret,
+      MAIL_HOST: '127.0.0.1',
+      MAIL_PORT: '1',
+    };
+    const backendPreload = buildBackendPreloadUrl({
+      dotenvPath: backendRequire.resolve('dotenv'),
+    });
+    backend = startProcess(
+      process.execPath,
+      ['--import', backendPreload, backendEntry],
+      { cwd: repositoryDirectory, env: backendEnvironment }
+    );
+    await waitForHttp(`${backendUrl}/api/health`, backend);
+
+    const frontendRequire = createRequire(frontendPackage);
+    const viteModuleEntry = frontendRequire.resolve('vite');
+    const vitePackageDirectory = resolve(dirname(viteModuleEntry), '../..');
+    const viteEntry = join(vitePackageDirectory, 'bin/vite.js');
+    assert.ok(existsSync(viteEntry), 'El binario Vite ya instalado debe existir.');
+    frontend = startProcess(
+      process.execPath,
+      [viteEntry, '--host', '127.0.0.1', '--port', String(frontendPort), '--strictPort'],
+      {
+        cwd: frontendDirectory,
+        env: {
+          ...inheritedEnvironment,
+          NODE_ENV: 'development',
+          VITE_API_URL: backendUrl,
+        },
+      }
+    );
+    await waitForHttp(frontendUrl, frontend);
+
+    const chromium = createBrowserType();
+    browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext({ viewport: { width: 1365, height: 900 } });
+    await context.exposeBinding('__aaudE2EPrintDispatch', (_, source) => {
+      printDispatches.push(source?.href || 'print dispatched');
+    });
+    await context.addInitScript(() => {
+      window.print = () => {
+        void window.__aaudE2EPrintDispatch?.({ href: window.location.href });
+      };
+    });
+    page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    page.on('console', (message) => {
+      if (message.type() === 'error') pageErrors.push(`console: ${message.text()}`);
+    });
+    page.on('pageerror', (error) => pageErrors.push(`page: ${error.message}`));
+    page.on('response', (response) => {
+      const url = new URL(response.url());
+      if (url.pathname.startsWith('/api/')) {
+        const path = url.pathname.startsWith('/api/incidents/public/')
+          ? '/api/incidents/public/[token]'
+          : url.pathname;
+        responseStatuses.push({ path, status: response.status(), method: response.request().method() });
+      }
+    });
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/api/incidents' && request.method() === 'GET') {
+        incidentListRequests.push(url.pathname);
+      }
+      if (
+        url.pathname === '/api/warehouse/movements/batch' ||
+        url.pathname === '/api/warehouse/movements/batch-in'
+      ) {
+        warehouseBatchRequests.push({ path: url.pathname, method: request.method() });
+      }
+    });
+    page.on('requestfailed', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname.startsWith('/api/')) {
+        const error = request.failure()?.errorText || 'unknown';
+        if (error === 'net::ERR_ABORTED') return;
+        apiRequestFailures.push({
+          path: url.pathname.startsWith('/api/incidents/public/')
+            ? '/api/incidents/public/[token]'
+            : url.pathname,
+          method: request.method(),
+          error,
+        });
+      }
+    });
+
+    const initialSession401 = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/auth/session' && response.status() === 401
+    );
+    await page.goto(`${frontendUrl}/inventario/equipos`, { waitUntil: 'domcontentloaded' });
+    await initialSession401;
+    assert.equal(
+      responseStatuses.filter(({ path, status }) => path === '/api/auth/session' && status === 401).length,
+      1,
+      'La ruta protegida debe hacer una sola consulta de sesión anónima antes del login.'
+    );
+    await page.getByRole('group', { name: 'Modalidad de acceso' }).waitFor({ state: 'visible' });
+    assert.match(page.url(), /\/login(?:\?|$)/, 'La ruta protegida redirige al login.');
+
+    const loginRefresh401 = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/auth/session' && response.status() === 401
+    );
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await loginRefresh401;
+    await page.getByRole('group', { name: 'Modalidad de acceso' }).waitFor({ state: 'visible' });
+    assert.equal(new URL(page.url()).pathname, '/login', 'Refrescar /login conserva el formulario público.');
+
+    await page
+      .locator('form')
+      .getByRole('button', { name: 'Reportar incidencia', exact: true })
+      .click();
+    await page.getByRole('heading', { name: 'Reportar incidencia', exact: true }).waitFor({ state: 'visible' });
+    const publicForm = page.locator('form');
+    const publicCategoryOption = page.locator(
+      `#id_category option[value="${fixture.incidentCategoryId}"]`
+    );
+    await publicCategoryOption.waitFor({ state: 'attached' });
+    await publicForm.getByRole('button', { name: 'Reportar incidencia', exact: true }).click();
+    await page.getByText('El nombre debe tener al menos 4 caracteres', { exact: true }).waitFor();
+    await page.getByText('La descripción debe tener al menos 10 caracteres', { exact: true }).waitFor();
+    await page.locator('#reporter_name').fill('E2E Reporter');
+    await page.locator('#id_ubication').selectOption(String(fixture.locationId));
+    await page.locator('#id_department').selectOption(String(fixture.departmentId));
+    await page.locator('#id_category').selectOption(String(fixture.tonerIncidentCategoryId));
+    const tonerColor = page.locator('#toner_color');
+    await tonerColor.locator(`option[value="BLACK"]`).waitFor({ state: 'attached' });
+    assert.equal(await tonerColor.isEnabled(), true, 'El selector de color de tóner se habilita.');
+    await tonerColor.selectOption('BLACK');
+    await page.locator('#toner-notes').fill(`Solicitud central E2E ${fixture.suffix}`);
+    const publicIncidentResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/incidents/public' &&
+        response.request().method() === 'POST'
+    );
+    await publicForm.getByRole('button', { name: 'Reportar incidencia', exact: true }).click();
+    const publicIncidentResult = await publicIncidentResponse;
+    assert.equal(publicIncidentResult.status(), 200, 'El formulario público registra una incidencia.');
+    const publicCreatePayload = publicIncidentResult.request().postDataJSON();
+    assert.equal(Number(publicCreatePayload.id_item_device), fixture.printerItemDeviceId,
+      'El formulario público envía el identificador central de la impresora.');
+    assert.ok(publicCreatePayload.id_printer_device == null || publicCreatePayload.id_printer_device === '',
+      'El formulario no envía a la vez el identificador legacy.');
+    assert.equal(Number(publicCreatePayload.id_printer_model), fixture.printerModelId);
+    assert.equal(Number(publicCreatePayload.id_toner), fixture.tonerId);
+    const publicIncidentPayload = await publicIncidentResult.json();
+    fixture.incidentId = Number(publicIncidentPayload.id_incident);
+    assert.ok(Number.isInteger(fixture.incidentId) && fixture.incidentId > 0);
+    await page
+      .getByRole('heading', { name: 'Incidencia registrada', exact: true })
+      .waitFor({ state: 'visible' });
+    const storedPublicIncident = await prisma.bd_incidents.findUnique({
+      where: { id: fixture.incidentId },
+      select: { reporter_name: true, description: true, id_status: true, id_category: true, id_department: true },
+    });
+    assert.equal(storedPublicIncident?.reporter_name, 'E2E Reporter');
+    assert.equal(storedPublicIncident?.id_status, 1);
+    assert.equal(storedPublicIncident?.id_category, fixture.tonerIncidentCategoryId);
+    assert.equal(storedPublicIncident?.id_department, fixture.departmentId);
+    assert.ok(storedPublicIncident?.description.includes(fixture.printerTag),
+      'El backend conservó la impresora central asociada a la solicitud.');
+    const incidentToken = backendRequire('jsonwebtoken').sign(
+      { id: fixture.incidentId, email: null, type: 'incident' },
+      e2eJwtSecret,
+      { expiresIn: '5m', algorithm: 'HS256' }
+    );
+    fixture.publicIncidentToken = incidentToken;
+    const publicFollowupSession401 = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/auth/session' && response.status() === 401
+    );
+    await page.goto(
+      `${frontendUrl}/incidencias/view?token=${encodeURIComponent(incidentToken)}`,
+      { waitUntil: 'domcontentloaded' }
+    );
+    await publicFollowupSession401;
+    await page.getByRole('heading', { name: /Detalle de la Incidencia #/ }).waitFor({ state: 'visible' });
+    await page.getByText(/Reportado por:\s*E2E Reporter/).waitFor({ state: 'visible' });
+    await page.getByText(/Estado:.*Pendiente/).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Volver al inicio' }).click();
+    await page.getByRole('group', { name: 'Modalidad de acceso' }).waitFor({ state: 'visible' });
+    assert.equal(new URL(page.url()).pathname, '/login', 'El seguimiento público permite volver al login.');
+
+    await page
+      .getByRole('group', { name: 'Modalidad de acceso' })
+      .getByRole('button', { name: 'Iniciar sesión', exact: true })
+      .click();
+    await page.getByRole('heading', { name: 'Bienvenido de nuevo' }).waitFor({ state: 'visible' });
+    await page.getByLabel('Usuario').fill(fixture.username);
+    await page.locator('#password').fill(fixture.password);
+    const loginResponse = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/auth/login'
+    );
+    await page.locator('form').getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
+    assert.equal((await loginResponse).status(), 200, 'El inicio de sesión autenticado responde 200.');
+    await page.waitForURL('**/dashboard');
+
+    await page.goto(`${frontendUrl}/incidencias`, { waitUntil: 'domcontentloaded' });
+    const authenticatedForm = page.locator('form');
+    await authenticatedForm.locator('#id_category').waitFor({ state: 'visible' });
+    await authenticatedForm.locator('#reporter_name').fill('E2E Reporter');
+    await authenticatedForm.locator('#id_ubication').selectOption(String(fixture.locationId));
+    await authenticatedForm.locator('#id_department').selectOption(String(fixture.departmentId));
+    await authenticatedForm.locator('#id_category').selectOption(String(fixture.incidentCategoryId));
+    const authenticatedIncidentDescription = `Incidencia autenticada sintética ${fixture.suffix} para verificar persistencia.`;
+    await authenticatedForm.locator('#description').fill(authenticatedIncidentDescription);
+    const authenticatedIncidentResponse = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/incidents' && response.request().method() === 'POST'
+    );
+    await authenticatedForm.getByRole('button', { name: 'Reportar incidencia', exact: true }).click();
+    const authenticatedIncidentResult = await authenticatedIncidentResponse;
+    assert.equal(authenticatedIncidentResult.status(), 200, 'La incidencia autenticada se registra.');
+    const authenticatedIncident = await authenticatedIncidentResult.json();
+    const authenticatedIncidentId = Number(authenticatedIncident.id_incident);
+    fixture.authenticatedIncidentId = authenticatedIncidentId;
+    assert.ok(Number.isInteger(authenticatedIncidentId) && authenticatedIncidentId > 0);
+    await page.getByText('¡Incidencia registrada con éxito!', { exact: true }).waitFor();
+    const persistedIncident = await prisma.bd_incidents.findUnique({ where: { id: authenticatedIncidentId } });
+    assert.equal(persistedIncident?.reporter_name, 'E2E Reporter');
+    assert.equal(persistedIncident?.id_category, fixture.incidentCategoryId);
+    assert.equal(persistedIncident?.id_department, fixture.departmentId);
+    assert.deepEqual(incidentListRequests, [], 'Crear incidencias sin permiso de lectura no consulta el listado.');
+
+    await grantRolePermissions(prisma, fixture, fixture.roleId, [
+      ['incidents', 'read'],
+      ['incidents', 'assign'],
+    ]);
+    await page.routeWebSocket('**/socket.io/**', () => {});
+    const listCountBeforeReadPermission = incidentListRequests.length;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Listado de incidencias' }).waitFor({ state: 'visible' });
+    const managedIncidentRow = page.getByRole('row').filter({ hasText: authenticatedIncidentDescription });
+    await managedIncidentRow.waitFor({ state: 'visible' });
+    assert.ok(
+      incidentListRequests.length > listCountBeforeReadPermission,
+      'Al obtener permiso de lectura, la página consulta el listado sin necesitar el socket.'
+    );
+    assert.ok(responseStatuses.some(({ path, method, status }) => path === '/api/incidents' && method === 'GET' && status === 200));
+
+    await managedIncidentRow.locator('button[title="Asignar técnico"]').click();
+    await page.getByRole('heading', { name: 'Asignar Técnico' }).waitFor({ state: 'visible' });
+    await page.locator('#technicianSelect').selectOption(String(fixture.technicianId));
+    await page.getByRole('button', { name: 'Asignar', exact: true }).click();
+    await page.getByRole('heading', { name: 'Confirmar asignación' }).waitFor({ state: 'visible' });
+    const assignmentResponseResult = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/incidents/${authenticatedIncidentId}` &&
+        response.request().method() === 'PUT',
+      { timeout: 20_000 }
+    ).then((response) => ({ response }), (error) => ({ error }));
+    await page.getByRole('button', { name: 'Confirmar', exact: true }).click();
+    const assignmentResult = await assignmentResponseResult;
+    if (assignmentResult.error) {
+      throw new Error(
+        `${assignmentResult.error.message}; respuestas API: ${JSON.stringify(responseStatuses)}; fallos API: ${JSON.stringify(apiRequestFailures)}`
+      );
+    }
+    const assignmentResponseBody = await assignmentResult.response.json().catch(() => null);
+    assert.equal(
+      assignmentResult.response.status(),
+      200,
+      `La asignación del técnico responde 200: ${JSON.stringify(assignmentResponseBody)}`
+    );
+    const assignedIncident = await prisma.bd_incidents.findUnique({
+      where: { id: authenticatedIncidentId },
+      select: { id_status: true, id_technician: true },
+    });
+    assert.equal(assignedIncident?.id_status, 2, 'La incidencia queda asignada.');
+    assert.equal(assignedIncident?.id_technician, fixture.technicianId,
+      'El técnico elegido desde la UI queda persistido en PostgreSQL.');
+
+    await page.goto(`${frontendUrl}/inventario/bienes`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Bienes patrimoniales' }).waitFor({ state: 'visible' });
+    const row = page.getByRole('row').filter({ hasText: fixture.tag });
+    await row.waitFor({ state: 'visible', timeout: 20_000 });
+    const inventorySearch = page.getByPlaceholder('Buscar por marbete, serie, nombre, IP u observación');
+    await inventorySearch.fill(`no-existe-${fixture.suffix}`);
+    await row.waitFor({ state: 'hidden' });
+    await inventorySearch.fill(fixture.tag);
+    await row.waitFor({ state: 'visible' });
+    await row.locator('button[title="Editar equipo"]').click();
+    await page.getByRole('heading', { name: `Editar equipo #${fixture.tag}` }).waitFor({ state: 'visible' });
+
+    const assetTypeSelect = page.getByLabel('Tipo de bien / clasificación *');
+    await assetTypeSelect.waitFor({ state: 'visible', timeout: 20_000 });
+    const safeModeToggle = page.getByRole('button', { name: 'Activado', exact: true });
+    if (await safeModeToggle.count()) await safeModeToggle.click();
+    if ((await assetTypeSelect.inputValue()) !== String(fixture.assetTypeId)) {
+      await assetTypeSelect.selectOption(String(fixture.assetTypeId));
+    }
+
+    const catalogResponse = await context.request.get(
+      `${frontendUrl}/api/inventory/classification-rules?limit=200`
+    );
+    const catalogPayload = await catalogResponse.json();
+    const catalogRules = Array.isArray(catalogPayload) ? catalogPayload : catalogPayload.data || [];
+    const catalogDiagnostics = {
+      status: catalogResponse.status(),
+      syntheticRules: catalogRules
+        .filter((rule) =>
+          [fixture.classificationRuleId, fixture.replacementClassificationRuleId].some(
+            (ruleId) => String(rule.id) === String(ruleId)
+          )
+        )
+        .map((rule) => ({
+          id: rule.id,
+          deviceId: rule.device?.id,
+          assetTypeId: rule.asset_type?.id,
+          assetTypeCode: rule.asset_type?.code,
+          extensionId: rule.extension?.id,
+          extensionCode: rule.extension?.code,
+          administrativeAreaId: rule.administrative_area?.id,
+          classificationId: rule.classification?.id,
+          classificationCode: rule.classification?.code_new,
+        })),
+    };
+    const categorySelect = page.getByLabel('Bien / categoría *');
+    const renderedSyntheticOptions = await categorySelect.locator('option').evaluateAll((options) =>
+      options
+        .map((option) => ({ value: option.value, label: option.textContent.trim() }))
+        .filter((option) => option.label.startsWith('E2E '))
+    );
+    fixture.catalogDiagnostics = { api: catalogDiagnostics, renderedOptions: renderedSyntheticOptions };
+    log('Diagnóstico de catálogo E2E:', JSON.stringify(fixture.catalogDiagnostics));
+    assert.equal(catalogDiagnostics.status, 200, 'El catálogo de reglas responde 200.');
+    assert.ok(
+      [fixture.classificationRuleId, fixture.replacementClassificationRuleId].every((ruleId) =>
+        catalogDiagnostics.syntheticRules.some((rule) => String(rule.id) === String(ruleId))
+      ),
+      `El API no devolvió las reglas sintéticas esperadas: ${JSON.stringify(fixture.catalogDiagnostics)}`
+    );
+
+    const categoryOption = page.locator(
+      `#item_selection option[value="rule:${fixture.classificationRuleId}"]`
+    );
+    assert.ok(await categoryOption.count(), 'La opción de categoría sintética debe estar renderizada.');
+    assert.equal(await categoryOption.textContent(), `E2E ${fixture.suffix}`);
+    assert.equal(await categorySelect.inputValue(), `rule:${fixture.classificationRuleId}`);
+    const replacementCategoryOption = page.locator(
+      `#item_selection option[value="rule:${fixture.replacementClassificationRuleId}"]`
+    );
+    assert.ok(
+      await replacementCategoryOption.count(),
+      'La opción de reemplazo de clasificación debe estar renderizada.'
+    );
+    assert.equal(await replacementCategoryOption.textContent(), `E2E reemplazo ${fixture.suffix}`);
+    await categorySelect.selectOption(`rule:${fixture.replacementClassificationRuleId}`);
+    assert.equal(await assetTypeSelect.inputValue(), String(fixture.assetTypeId));
+    assert.equal(
+      await categorySelect.inputValue(),
+      `rule:${fixture.replacementClassificationRuleId}`,
+      'La selección del formulario cambia a una regla de clasificación distinta.'
+    );
+    await page.getByLabel('Marca *').selectOption(String(fixture.replacementBrandId));
+    await page.getByLabel('Modelo *').selectOption(String(fixture.replacementModelId));
+    await page.getByLabel('Serie *').fill(`E2E-reclasificado-${fixture.suffix}`);
+
+    const observation = page.getByLabel('Observaciones / ubicación anterior');
+    const additionalSectionTitle = page.getByText('Información adicional', { exact: true });
+    await additionalSectionTitle.waitFor({ state: 'visible', timeout: 20_000 });
+    if (!(await observation.isVisible())) {
+      const additionalSectionToggle = additionalSectionTitle.locator('xpath=ancestor::button[1]');
+      assert.equal(
+        await additionalSectionToggle.count(),
+        1,
+        'El título visible de Información adicional pertenece a un único botón de acordeón.'
+      );
+      await additionalSectionToggle.click();
+    }
+    await observation.waitFor({ state: 'visible' });
+    const persistedObservation = `E2E guardado ${fixture.suffix}`;
+    await observation.fill(persistedObservation);
+    const updateResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/inventory/${fixture.itemId}` &&
+        response.request().method() === 'PUT'
+    );
+    await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+    assert.equal((await updateResponse).status(), 200, 'La edición de inventario responde 200.');
+    await page.getByRole('heading', { name: 'Bienes patrimoniales' }).waitFor({ state: 'visible' });
+
+    const storedItem = await prisma.inventory_items.findUnique({
+      where: { id: fixture.itemId },
+      select: { observation: true, asset_classification_rule_id: true },
+    });
+    assert.equal(storedItem?.observation, persistedObservation, 'El cambio quedó persistido en PostgreSQL.');
+    assert.equal(
+      storedItem?.asset_classification_rule_id,
+      fixture.replacementClassificationRuleId,
+      'El cambio de regla de clasificación quedó persistido en PostgreSQL.'
+    );
+
+    await row.locator('button[title="Imprimir equipo"]').click();
+    await page.getByRole('heading', { name: 'Asistente de impresión — Traslado' }).waitFor();
+    await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
+    await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
+    await page.locator('#id_ubication').selectOption(String(fixture.warehouseLocationId));
+    await page.locator('#id_department').selectOption(String(fixture.warehouseDepartmentId));
+    await page.getByLabel('Usuario asignado').fill('Receptor E2E');
+    await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
+    const transferCreateResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/inventory-transfer-requests' &&
+        response.request().method() === 'POST'
+    );
+    await page.getByRole('button', { name: 'Imprimir traslado', exact: true }).click();
+    const transferCreateResult = await transferCreateResponse;
+    assert.equal(transferCreateResult.status(), 201, 'La solicitud de traslado desde inventario responde 201.');
+    await page.getByRole('heading', { name: 'Asistente de impresión — Traslado' }).waitFor({ state: 'hidden' });
+    const transferRequest = await prisma.inventory_transfer_requests.findFirst({
+      where: { item_id: fixture.itemId, status: 'PENDING' },
+      orderBy: { id: 'desc' },
+    });
+    assert.ok(transferRequest, 'La solicitud de traslado se guarda en PostgreSQL.');
+    fixture.transferRequestId = transferRequest.id;
+
+    await page.goto(frontendUrl + '/admin/transfers', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Aprobación de traslados' }).waitFor();
+    const pendingTransferRow = page.getByRole('row').filter({ hasText: fixture.tag });
+    await pendingTransferRow.waitFor({ state: 'visible' });
+    await pendingTransferRow.getByRole('button', { name: 'Revisar', exact: true }).click();
+    await page.getByRole('heading', { name: 'Revisión de traslado' }).waitFor();
+    await page.locator('#review-Notes').fill('Aprobación sintética desde Chromium.');
+    const transferApproveResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          '/api/inventory-transfer-requests/' + fixture.transferRequestId + '/approve' &&
+        response.request().method() === 'POST'
+    );
+    await page.getByRole('button', { name: 'Aprobar', exact: true }).click();
+    assert.equal((await transferApproveResponse).status(), 200, 'La revisión de traslado responde 200.');
+    const approvedTransfer = await prisma.inventory_transfer_requests.findUnique({
+      where: { id: fixture.transferRequestId },
+    });
+    assert.equal(approvedTransfer?.status, 'APPROVED');
+    assert.equal(approvedTransfer?.review_notes, 'Aprobación sintética desde Chromium.');
+    const movedItem = await prisma.inventory_items.findUnique({
+      where: { id: fixture.itemId },
+      select: { id_ubication: true, id_department: true },
+    });
+    assert.equal(movedItem?.id_ubication, fixture.warehouseLocationId);
+    assert.equal(movedItem?.id_department, fixture.warehouseDepartmentId);
+
+    await page.goto(frontendUrl + '/inventario/equipos/history', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Historial de equipos' }).waitFor();
+    await page.getByRole('row').filter({ hasText: fixture.tag }).first().waitFor({ state: 'visible' });
+
+    await page.goto(frontendUrl + '/inventario/bienes', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Bienes patrimoniales' }).waitFor();
+    const inventoryDownloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Exportar', exact: true }).click();
+    const inventoryDownload = await inventoryDownloadPromise;
+    const inventoryFileName = inventoryDownload.suggestedFilename();
+    assert.ok(inventoryFileName.startsWith('Inventario-') && inventoryFileName.endsWith('.xlsx'));
+    const inventoryExcel = createRequire(frontendPackage)('exceljs');
+    const inventoryWorkbook = new inventoryExcel.Workbook();
+    await inventoryWorkbook.xlsx.readFile(await inventoryDownload.path());
+    const inventorySheet = inventoryWorkbook.getWorksheet('Inventario');
+    assert.ok(inventorySheet, 'La exportación de inventario contiene la hoja esperada.');
+    const inventoryExportRows = [];
+    inventorySheet.eachRow((entry) => inventoryExportRows.push(entry.values));
+    assert.ok(
+      inventoryExportRows.some((cells) => cells.some((cell) => String(cell).includes(fixture.tag))),
+      'La exportación de inventario incluye el activo sintético.'
+    );
+
+    const olderRequestName = 'E2E solicitud antigua ' + fixture.suffix;
+    const newerRequestName = 'E2E solicitud reciente ' + fixture.suffix;
+    fixture.creationRequestIds = [];
+    fixture.createdBrandNames = [newerRequestName];
+    const olderCreationRequest = await prisma.creation_requests.create({
+      data: {
+        type: 'BRAND',
+        payload: { name: olderRequestName },
+        requester_id: fixture.creationRequesterId,
+        status: 'PENDING',
+        requested_at: new Date(Date.now() - 60_000),
+      },
+    });
+    const newerCreationRequest = await prisma.creation_requests.create({
+      data: {
+        type: 'BRAND',
+        payload: { name: newerRequestName },
+        requester_id: fixture.creationRequesterId,
+        status: 'PENDING',
+        requested_at: new Date(),
+      },
+    });
+    fixture.creationRequestIds.push(olderCreationRequest.id, newerCreationRequest.id);
+    await page.goto(frontendUrl + '/admin/creation-requests', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Solicitudes de creación' }).waitFor();
+    const creationRequestRows = await page.getByRole('row').allInnerTexts();
+    const newerRequestIndex = creationRequestRows.findIndex((rowText) => rowText.includes(newerRequestName));
+    const olderRequestIndex = creationRequestRows.findIndex((rowText) => rowText.includes(olderRequestName));
+    assert.ok(newerRequestIndex >= 0 && olderRequestIndex >= 0, 'La tabla muestra ambas solicitudes.');
+    assert.ok(newerRequestIndex < olderRequestIndex, 'Las solicitudes más recientes aparecen primero.');
+
+    const olderRequestRow = page.getByRole('row').filter({ hasText: olderRequestName });
+    const rejectCreationResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          '/api/creation-requests/' + olderCreationRequest.id + '/reject' &&
+        response.request().method() === 'POST'
+    );
+    await olderRequestRow.getByRole('button', { name: 'Rechazar' }).click();
+    assert.equal((await rejectCreationResponse).status(), 200);
+    assert.equal(
+      (await prisma.creation_requests.findUnique({ where: { id: olderCreationRequest.id } }))?.status,
+      'REJECTED'
+    );
+
+    const newerRequestRow = page.getByRole('row').filter({ hasText: newerRequestName });
+    const approveCreationResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          '/api/creation-requests/' + newerCreationRequest.id + '/approve' &&
+        response.request().method() === 'POST'
+    );
+    await newerRequestRow.getByRole('button', { name: 'Aprobar y crear' }).click();
+    assert.equal((await approveCreationResponse).status(), 200);
+    assert.equal(
+      (await prisma.creation_requests.findUnique({ where: { id: newerCreationRequest.id } }))?.status,
+      'APPROVED'
+    );
+    assert.equal(
+      await prisma.brands.count({ where: { name: newerRequestName } }),
+      1,
+      'La aprobación de la solicitud crea la marca una sola vez.'
+    );
+
+    await page.goto(`${frontendUrl}/admin/brands`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Gestión de Marcas' }).waitFor({ state: 'visible' });
+    const crudBrandName = `E2E CRUD ${fixture.suffix}`;
+    const updatedBrandName = `${crudBrandName} actualizado`;
+    fixture.createdBrandNames.push(crudBrandName, updatedBrandName);
+    await page.getByRole('button', { name: 'Nueva marca' }).click();
+    await page.getByLabel('Nombre de la marca').fill(crudBrandName);
+    const brandCreateResponse = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/brands' && response.request().method() === 'POST'
+    );
+    await page.getByRole('button', { name: 'Crear marca', exact: true }).click();
+    assert.equal((await brandCreateResponse).status(), 201, 'La creación de marca responde 201.');
+    const createdBrand = await prisma.brands.findFirst({ where: { name: crudBrandName } });
+    assert.ok(createdBrand, 'La marca creada desde Administración queda persistida.');
+    const brandSearch = page.getByPlaceholder('Buscar marca...');
+    await brandSearch.fill(crudBrandName);
+    let crudBrandRow = page.getByRole('row').filter({ hasText: crudBrandName });
+    await crudBrandRow.waitFor({ state: 'visible' });
+    await crudBrandRow.locator('button[title="Editar marca"]').click();
+    await page.getByLabel('Nombre de la marca').fill(updatedBrandName);
+    const brandUpdateResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/brands/${createdBrand.id}` &&
+        response.request().method() === 'PUT'
+    );
+    await page.getByRole('button', { name: 'Guardar cambios', exact: true }).click();
+    assert.equal((await brandUpdateResponse).status(), 200, 'La actualización de marca responde 200.');
+    assert.equal(
+      (await prisma.brands.findUnique({ where: { id: createdBrand.id } }))?.name,
+      updatedBrandName,
+      'El nombre actualizado queda persistido.'
+    );
+    await brandSearch.fill(updatedBrandName);
+    crudBrandRow = page.getByRole('row').filter({ hasText: updatedBrandName });
+    await crudBrandRow.waitFor({ state: 'visible' });
+    page.once('dialog', (dialog) => dialog.accept());
+    const brandDeleteResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/brands/${createdBrand.id}` &&
+        response.request().method() === 'DELETE'
+    );
+    await crudBrandRow.locator('button[title="Eliminar marca"]').click();
+    assert.equal((await brandDeleteResponse).status(), 200, 'La eliminación de marca responde 200.');
+    assert.equal(await prisma.brands.count({ where: { id: createdBrand.id } }), 0,
+      'La marca eliminada ya no existe en PostgreSQL.');
+
+    await page.goto(`${frontendUrl}/actividad`, { waitUntil: 'domcontentloaded' });
+    await page.getByText('Filtros de auditoría', { exact: true }).waitFor({ state: 'visible' });
+    await page.locator('#activity-entity').selectOption('BD_INVENTORY');
+    await page.locator('#activity-action').selectOption('UPDATE');
+    const filteredActivityResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/activity' &&
+        url.searchParams.get('entityType') === 'BD_INVENTORY' &&
+        url.searchParams.get('action') === 'UPDATE' &&
+        url.searchParams.get('userName') === fixture.activityUserName &&
+        url.searchParams.get('page') === '1';
+    });
+    await page.locator('#activity-user').fill(fixture.activityUserName);
+    const filteredActivityResult = await filteredActivityResponse;
+    assert.equal(filteredActivityResult.status(), 200, 'Los filtros de auditoría responden 200.');
+    const activityPayload = await filteredActivityResult.json();
+    assert.ok(activityPayload.total >= 26, 'La actividad filtrada contiene los registros sintéticos.');
+    assert.ok(activityPayload.totalPages >= 2, 'El filtro conserva paginación de más de una página.');
+    await page.getByText('Página 1 de 2', { exact: true }).waitFor({ state: 'visible' });
+    const secondActivityPage = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/activity' &&
+        url.searchParams.get('entityType') === 'BD_INVENTORY' &&
+        url.searchParams.get('action') === 'UPDATE' &&
+        url.searchParams.get('userName') === fixture.activityUserName &&
+        url.searchParams.get('page') === '2';
+    });
+    await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
+    assert.equal((await secondActivityPage).status(), 200, 'La página siguiente consulta la API.');
+    await page.getByText('Página 2 de 2', { exact: true }).waitFor({ state: 'visible' });
+
+    await page.goto(`${frontendUrl}/almacen`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Almacén', exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Registrar movimiento' }).click();
+    await page.getByRole('dialog').getByLabel('Movimiento').selectOption('IN');
+    await page.getByRole('dialog').getByRole('button', { name: 'Siguiente', exact: true }).click();
+    await page.getByPlaceholder('Ej. papel o 232141...').fill(fixture.warehouseCode);
+    const inboundItemOption = page
+      .getByRole('dialog')
+      .getByRole('button')
+      .filter({ hasText: fixture.warehouseCode });
+    await inboundItemOption.waitFor({ state: 'visible' });
+    await inboundItemOption.click();
+    await page.getByRole('dialog').getByLabel('Cantidad').fill('4');
+    await page.getByRole('dialog').getByRole('button', { name: 'Revisar y confirmar' }).click();
+    const inboundResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/warehouse/movements/batch-in' &&
+        response.request().method() === 'POST'
+    );
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Confirmar y registrar entrada' })
+      .click();
+    assert.equal((await inboundResponse).status(), 201, 'La entrada de almacén responde 201.');
+    const inboundStock = await prisma.warehouseStock.findUnique({
+      where: {
+        item_id_ubication_id: {
+          item_id: fixture.warehouseItemId,
+          ubication_id: fixture.warehouseStockLocationId,
+        },
+      },
+    });
+    assert.equal(inboundStock?.quantity, 4, 'La entrada quedó persistida en la ubicación Almacén.');
+
+    await page.getByRole('button', { name: 'Registrar movimiento' }).click();
+    const movementDialog = page.getByRole('dialog');
+    await movementDialog.getByLabel('Movimiento').selectOption('OUT');
+    const locationSelect = movementDialog
+      .locator('label:visible')
+      .filter({ hasText: /^Ubicación/ })
+      .locator('select:visible');
+    const departmentSelect = movementDialog
+      .locator('label:visible')
+      .filter({ hasText: /^Departamento solicitante/ })
+      .locator('select:visible');
+    assert.equal(await locationSelect.count(), 1, 'El campo de ubicación debe ser único en el diálogo.');
+    assert.equal(await departmentSelect.count(), 1, 'El campo de departamento solicitante debe ser único en el diálogo.');
+    await locationSelect.selectOption(String(fixture.locationId));
+    await departmentSelect.selectOption(String(fixture.departmentId));
+    await movementDialog.getByRole('button', { name: 'Siguiente', exact: true }).click();
+    await page.getByPlaceholder('Ej. papel o 232141...').fill(fixture.warehouseCode);
+    const outboundItemOption = movementDialog
+      .getByRole('button')
+      .filter({ hasText: fixture.warehouseCode });
+    await outboundItemOption.waitFor({ state: 'visible' });
+    await outboundItemOption.click();
+    await movementDialog.getByLabel('Cantidad').fill('5');
+    const requestsBeforeInsufficientAttempt = warehouseBatchRequests.length;
+    await movementDialog.getByRole('button', { name: 'Revisar y confirmar' }).click();
+    const insufficientStockDialog = page.getByRole('alertdialog');
+    await insufficientStockDialog.getByText(/Stock insuficiente/).waitFor({ state: 'visible' });
+    await insufficientStockDialog.getByText(/Disponible:\s*4/i).waitFor({ state: 'visible' });
+    assert.equal(
+      warehouseBatchRequests.length,
+      requestsBeforeInsufficientAttempt,
+      'La validación local de existencias bloquea la salida antes de enviar un POST adicional.'
+    );
+    await insufficientStockDialog.getByRole('button', { name: 'Entendido' }).click();
+    await movementDialog.getByLabel('Cantidad').fill('2');
+    await movementDialog.getByLabel('Persona que retira').fill(`E2E retiro ${fixture.suffix}`);
+    await movementDialog.getByRole('button', { name: 'Revisar y confirmar' }).click();
+    const outboundResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/warehouse/movements/batch' &&
+        response.request().method() === 'POST'
+    );
+    await movementDialog.getByRole('button', { name: 'Confirmar y registrar salida' }).click();
+    assert.equal((await outboundResponse).status(), 201, 'La salida de almacén responde 201.');
+    const remainingStock = await prisma.warehouseStock.findUnique({
+      where: {
+        item_id_ubication_id: {
+          item_id: fixture.warehouseItemId,
+          ubication_id: fixture.warehouseStockLocationId,
+        },
+      },
+    });
+    assert.equal(remainingStock?.quantity, 2, 'La salida descontó el saldo y no dejó stock negativo.');
+
+    await page.goto(`${frontendUrl}/almacen/historial`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Almacén', exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: 'Últimos movimientos' }).waitFor({ state: 'visible' });
+    const warehouseHistoryRow = page.getByRole('row').filter({ hasText: fixture.warehouseCode });
+    await warehouseHistoryRow.first().waitFor({ state: 'visible' });
+    const warehouseHistoryRows = await warehouseHistoryRow.allInnerTexts();
+    assert.equal(warehouseHistoryRows.length, 2, 'La interfaz muestra los dos movimientos de la prueba.');
+    assert.ok(warehouseHistoryRows.some((rowText) => /Entrada/i.test(rowText)));
+    assert.ok(warehouseHistoryRows.some((rowText) => /Salida/i.test(rowText)));
+    const storedWarehouseMovements = await prisma.warehouseMovement.findMany({
+      where: { item_id: fixture.warehouseItemId },
+      orderBy: { id: 'asc' },
+      select: { movement_type: true, quantity: true },
+    });
+    assert.deepEqual(
+      storedWarehouseMovements.map(({ movement_type, quantity }) => [movement_type, quantity]),
+      [['IN', 4], ['OUT', 2]],
+      'PostgreSQL conserva los dos movimientos sin duplicados.'
+    );
+
+    await page.goto(`${frontendUrl}/almacen`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Existencias actuales' }).waitFor();
+    await page.getByRole('button', { name: 'Registrar movimiento' }).click();
+    const adjustmentDialog = page.getByRole('dialog');
+    await adjustmentDialog.getByLabel('Movimiento').selectOption('ADJUSTMENT');
+    await adjustmentDialog.getByRole('button', { name: 'Siguiente', exact: true }).click();
+    await adjustmentDialog.getByPlaceholder('Ej. papel o 232141...').fill(fixture.warehouseCode);
+    await adjustmentDialog.getByRole('button').filter({ hasText: fixture.warehouseCode }).click();
+    await adjustmentDialog.getByLabel('Cantidad').fill('3');
+    await adjustmentDialog.getByLabel('Motivo del ajuste').fill(`Ajuste E2E ${fixture.suffix}`);
+    await adjustmentDialog.getByRole('button', { name: 'Revisar y confirmar' }).click();
+    const adjustmentResponse = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/warehouse/movements' &&
+      response.request().method() === 'POST'
+    );
+    await adjustmentDialog.getByRole('button', { name: 'Confirmar y registrar ajuste' }).click();
+    assert.equal((await adjustmentResponse).status(), 201, 'El ajuste responde 201.');
+    const adjustedStock = await prisma.warehouseStock.findUnique({
+      where: { item_id_ubication_id: { item_id: fixture.warehouseItemId, ubication_id: fixture.warehouseStockLocationId } },
+    });
+    assert.equal(adjustedStock?.quantity, 3, 'El saldo ajustado queda persistido.');
+    const adjustments = await prisma.warehouseMovement.findMany({
+      where: { item_id: fixture.warehouseItemId, movement_type: 'ADJUSTMENT' },
+    });
+    assert.equal(adjustments.length, 1, 'El ajuste no se duplica.');
+    assert.equal(adjustments[0].new_stock, 3);
+
+    const stockSearch = page.getByPlaceholder('Buscar insumo por nombre o código');
+    await stockSearch.fill(fixture.warehouseCode);
+    const stockRow = page.getByRole('row').filter({ hasText: fixture.warehouseCode });
+    await stockRow.waitFor({ state: 'visible' });
+    await stockRow.getByText('3', { exact: true }).waitFor({ state: 'visible' });
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Exportar', exact: true }).click();
+    const download = await downloadPromise;
+    assert.match(download.suggestedFilename(), /^Existencias-Almacen-\d{4}-\d{2}-\d{2}\.xlsx$/);
+    const ExcelJS = createRequire(frontendPackage)('exceljs');
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(await download.path());
+    const stockSheet = workbook.getWorksheet('Existencias Almacén');
+    assert.ok(stockSheet, 'La exportación contiene la hoja de existencias.');
+    const exportedRows = [];
+    stockSheet.eachRow((entry) => exportedRows.push(entry.values));
+    assert.ok(exportedRows.some((entry) => entry.includes(fixture.warehouseCode) && entry.includes(3)),
+      'La exportación contiene el insumo y el saldo ajustado.');
+
+    await page.goto(`${frontendUrl}/inventario/toners`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Inventario de tóneres' }).waitFor({ state: 'visible' });
+    const tonerRow = page.getByRole('row').filter({ hasText: fixture.tonerModel });
+    await tonerRow.waitFor({ state: 'visible' });
+    await tonerRow.getByRole('button', { name: 'Movimiento' }).click();
+    await page.getByRole('heading', { name: 'Movimiento de Tóner' }).waitFor({ state: 'visible' });
+    await page.locator('#movementTypeOUT').click();
+    await page.locator('#id_ubication').selectOption(String(fixture.locationId));
+    await page.locator('#id_department').selectOption(String(fixture.departmentId));
+    await page.locator('#quantity').fill('2');
+    await page.locator('#receiverName').fill(`E2E receptor ${fixture.suffix}`);
+    fixture.tonerReference = `E2E movimiento ${fixture.suffix}`;
+    await page.locator('#notes').fill(fixture.tonerReference);
+    const tonerMovementResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/toner-movements' &&
+        response.request().method() === 'POST'
+    );
+    await page.getByRole('button', { name: 'Guardar Movimiento', exact: true }).click();
+    const tonerMovementResult = await tonerMovementResponse;
+    assert.ok([200, 201].includes(tonerMovementResult.status()), 'La salida de tóner se registra.');
+    const persistedTonerMovement = await prisma.toner_movements.findFirst({
+      where: { id_toner: fixture.tonerId, reference: fixture.tonerReference },
+    });
+    assert.ok(persistedTonerMovement, 'El movimiento de tóner queda persistido.');
+    assert.equal(persistedTonerMovement.movement_type, 'OUT');
+    assert.equal(persistedTonerMovement.previous_stock, 8);
+    assert.equal(persistedTonerMovement.new_stock, 6);
+    assert.equal(persistedTonerMovement.id_department, fixture.departmentId);
+
+    await page.goto(`${frontendUrl}/inventario/toners/history`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Historial global de tóner' }).waitFor({ state: 'visible' });
+    const tonerHistoryType = page.locator('select').first();
+    await tonerHistoryType.selectOption('OUT');
+    const tonerSearch = page.getByPlaceholder('Buscar por tóner, nota, ubicación, departamento o retiró');
+    const filteredTonerResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/toner-movements' &&
+        url.searchParams.get('movement_type') === 'OUT' &&
+        url.searchParams.get('search') === fixture.tonerReference &&
+        url.searchParams.get('page') === '1';
+    });
+    await tonerSearch.fill(fixture.tonerReference);
+    assert.equal((await filteredTonerResponse).status(), 200, 'El filtro de historial consulta el API.');
+    const tonerHistoryRow = page.getByRole('row').filter({ hasText: fixture.tonerReference });
+    await tonerHistoryRow.waitFor({ state: 'visible' });
+    await tonerHistoryRow.getByText('Salida', { exact: true }).waitFor({ state: 'visible' });
+    const tonerDownloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Exportar', exact: true }).click();
+    const tonerDownload = await tonerDownloadPromise;
+    assert.ok(tonerDownload.suggestedFilename().endsWith('.xlsx'), 'El historial descarga un XLSX.');
+    const tonerExcel = createRequire(frontendPackage)('exceljs');
+    const tonerWorkbook = new tonerExcel.Workbook();
+    await tonerWorkbook.xlsx.readFile(await tonerDownload.path());
+    const tonerExportRows = [];
+    tonerWorkbook.worksheets[0].eachRow((entry) => tonerExportRows.push(entry.values));
+    assert.ok(tonerExportRows.some((cells) => cells.some((cell) => String(cell).includes(fixture.tonerReference))),
+      'La exportación filtrada contiene la referencia del movimiento.');
+    const printCountBeforeTonerHistory = printDispatches.length;
+    await tonerHistoryRow.getByRole('button', { name: 'Imprimir', exact: true }).click();
+    const printDeadline = Date.now() + 5_000;
+    while (printDispatches.length <= printCountBeforeTonerHistory && Date.now() < printDeadline) {
+      await delay(25);
+    }
+    assert.ok(printDispatches.length > printCountBeforeTonerHistory,
+      'La acción Imprimir del historial despacha una impresión en el navegador.');
+
+    await page.goto(`${frontendUrl}/almacen/historial`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Últimos movimientos' }).waitFor();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileWarehouseLayout = await page.evaluate(() => ({
+      viewportWidth: document.documentElement.clientWidth,
+      contentWidth: document.documentElement.scrollWidth,
+    }));
+    assert.ok(
+      mobileWarehouseLayout.contentWidth <= mobileWarehouseLayout.viewportWidth + 1,
+      `El historial de almacén desborda en móvil: ${JSON.stringify(mobileWarehouseLayout)}`
+    );
+    await page.getByRole('button', { name: 'Abrir menú' }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Menú de usuario' }).click();
+    await page.getByRole('button', { name: 'Mi perfil' }).click();
+    await page.getByRole('heading', { name: 'Mi perfil' }).waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: 'Mis permisos' }).waitFor({ state: 'visible' });
+    const inventoryPermissions = page.getByRole('region', { name: 'Inventario' });
+    assert.ok(await inventoryPermissions.getByText('Consultar', { exact: true }).isVisible());
+    assert.ok(await inventoryPermissions.getByText('Editar', { exact: true }).isVisible());
+
+    await page.getByRole('button', { name: 'Menú de usuario' }).click();
+    await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+    await page.waitForURL('**/login');
+
+    await page
+      .getByRole('group', { name: 'Modalidad de acceso' })
+      .getByRole('button', { name: 'Iniciar sesión', exact: true })
+      .click();
+    await page.getByRole('heading', { name: 'Bienvenido de nuevo' }).waitFor({ state: 'visible' });
+    await page.getByLabel('Usuario').fill(fixture.technicianUsername);
+    await page.locator('#password').fill(fixture.password);
+    const technicianLoginResponse = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/auth/login'
+    );
+    await page.locator('form').getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
+    assert.equal((await technicianLoginResponse).status(), 200, 'La cuenta técnica sintética inicia sesión.');
+    await page.waitForURL('**/dashboard');
+
+    await page.goto(`${frontendUrl}/incidencias`, { waitUntil: 'domcontentloaded' });
+    const technicianIncidentRow = page.getByRole('row').filter({ hasText: authenticatedIncidentDescription });
+    await technicianIncidentRow.waitFor({ state: 'visible' });
+    await technicianIncidentRow.locator('button[title="Resolver"]').click();
+    const solutionText = `Solución E2E verificada ${fixture.suffix}`;
+    await page.locator('#solutionText').fill(solutionText);
+    await page.getByRole('button', { name: 'Resolver incidencia', exact: true }).click();
+    await page.getByRole('heading', { name: 'Confirmar resolución' }).waitFor({ state: 'visible' });
+    const resolveResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/incidents/${authenticatedIncidentId}` &&
+        response.request().method() === 'PUT'
+    );
+    await page.getByRole('button', { name: 'Confirmar', exact: true }).click();
+    assert.equal((await resolveResponse).status(), 200, 'La resolución de la incidencia responde 200.');
+    const resolvedIncident = await prisma.bd_incidents.findUnique({
+      where: { id: authenticatedIncidentId },
+      select: { id_status: true, id_technician: true, solution: true },
+    });
+    assert.equal(resolvedIncident?.id_status, 3, 'La incidencia queda resuelta.');
+    assert.equal(resolvedIncident?.id_technician, fixture.technicianId);
+    assert.equal(resolvedIncident?.solution, solutionText, 'La solución queda persistida en PostgreSQL.');
+
+    await page.goto(`${frontendUrl}/admin`, { waitUntil: 'domcontentloaded' });
+    await page.waitForURL((url) => url.pathname !== '/admin');
+    assert.notEqual(new URL(page.url()).pathname, '/admin', 'La cuenta técnica no accede a Administración.');
+
+    await page.goto(`${frontendUrl}/inventario/equipos`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Inventario de equipos' }).waitFor({ state: 'visible' });
+    const propertySearchResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/inventory' &&
+        url.searchParams.get('search') === fixture.propertyTag &&
+        response.request().method() === 'GET';
+    });
+    await page.getByPlaceholder('Buscar por marbete, serie, nombre, IP u observación').fill(fixture.propertyTag);
+    const propertyScopeResult = await propertySearchResponse;
+    assert.equal(propertyScopeResult.status(), 200, 'La consulta de alcance patrimonial responde 200.');
+    const propertyScopePayload = await propertyScopeResult.json();
+    const propertyScopeItems = Array.isArray(propertyScopePayload)
+      ? propertyScopePayload
+      : propertyScopePayload.data || [];
+    assert.equal(propertyScopeItems.some((item) => item.tag === fixture.propertyTag), false,
+      'La API de inventario omite el activo patrimonial para la cuenta técnica.');
+    assert.equal(
+      await page.getByRole('row').filter({ hasText: fixture.propertyTag }).count(),
+      0,
+      'La interfaz no muestra el activo patrimonial fuera del alcance.'
+    );
+
+    await page.getByRole('button', { name: 'Menú de usuario' }).click();
+    await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+    await page.waitForURL('**/login');
+    const sessionAfterLogout = await context.request.get(`${frontendUrl}/api/auth/session`);
+    assert.equal(sessionAfterLogout.status(), 401, 'La sesión técnica queda revocada después del logout.');
+
+    await page.goto(`${frontendUrl}/inventario/equipos`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('group', { name: 'Modalidad de acceso' }).waitFor({ state: 'visible' });
+    assert.match(page.url(), /\/login(?:\?|$)/, 'Sin sesión no se vuelve a abrir la ruta protegida.');
+
+    assert.ok(
+      responseStatuses.some(({ path, status }) => path === '/api/auth/session' && status === 401),
+      'Se observó el 401 esperado de sesión no autenticada.'
+    );
+    const unexpectedAuthorizationResponses = responseStatuses.filter(
+      ({ path, status }) =>
+        (status === 401 && path !== '/api/auth/session') || status === 403
+    );
+    assert.deepEqual(
+      unexpectedAuthorizationResponses,
+      [],
+      'No deben quedar 401/403 de API para el conjunto de permisos de la fixture.'
+    );
+    const unexpectedFailedResponses = responseStatuses.filter(
+      ({ path, status }) => status >= 400 && !(path === '/api/auth/session' && status === 401)
+    );
+    assert.deepEqual(unexpectedFailedResponses, [], 'No debe haber respuestas de API 4xx/5xx inesperadas.');
+    assert.deepEqual(apiRequestFailures, [], 'No debe haber fallos de transporte en solicitudes de API.');
+    const unauthenticatedSessionChecks = responseStatuses.filter(
+      ({ path, status }) => path === '/api/auth/session' && status === 401
+    );
+    assert.equal(
+      unauthenticatedSessionChecks.length,
+      4,
+      'Los 401 esperados son ruta anónima, refresco de /login, seguimiento público y ruta protegida tras logout.'
+    );
+    const expectedSessionConsoleErrors = pageErrors.filter((message) =>
+      message.startsWith(
+        'console: Failed to load resource: the server responded with a status of 401 (Unauthorized)'
+      )
+    );
+    const unexpectedConsoleErrors = pageErrors.filter(
+      (message) => !expectedSessionConsoleErrors.includes(message)
+    );
+    assert.deepEqual(
+      unexpectedConsoleErrors,
+      [],
+      `Errores inesperados en consola/navegador: ${unexpectedConsoleErrors.join('; ')}`
+    );
+    assert.equal(
+      expectedSessionConsoleErrors.length,
+      unauthenticatedSessionChecks.length,
+      'Cada 401 de sesión anónima del navegador corresponde a una consulta esperada de sesión.'
+    );
+    log('E2E OK: login/refresco público, seguimiento público, creación/asignación/resolución de incidencias, tóner con historial/filtro/XLSX/impresión, CRUD de marcas, actividad con filtros/paginación, alcance RBAC patrimonial, inventario con reclasificación/exportación, solicitudes y traslados, almacén, Perfil/Mis permisos, móvil y logout; fallos API inesperados: ' + apiRequestFailures.length + '; 401 esperados en página: ' + unauthenticatedSessionChecks.length + ' + 1 consulta directa.');
+  } catch (error) {
+    const redactPublicToken = (value) => fixture.publicIncidentToken
+      ? String(value).replaceAll(fixture.publicIncidentToken, '[token público sintético redactado]')
+      : String(value);
+    const logs = redactPublicToken(
+      [backend?.recentOutput(), frontend?.recentOutput()].filter(Boolean).join('\n')
+    );
+    const pageContent = page
+      ? redactPublicToken((await page.locator('body').innerText().catch(() => '')).slice(0, 2500))
+      : '';
+    const browserState = page
+      ? `URL actual: ${redactPublicToken(page.url())}\nTexto visible: ${pageContent}\nRespuestas API: ${JSON.stringify(responseStatuses)}\nErrores navegador: ${redactPublicToken(pageErrors.join('; '))}`
+      : '';
+    if (logs || browserState) {
+      throw new Error(`${redactPublicToken(error.message)}\n${browserState}\nProcesos locales:\n${logs}`);
+    }
+    throw error;
+  } finally {
+    await browser?.close().catch(() => {});
+    await stopProcess(frontend);
+    await stopProcess(backend);
+    try {
+      await cleanupFixture(prisma, fixture);
+    } finally {
+      await prisma.$disconnect();
+    }
+  }
+}
+
+await main();

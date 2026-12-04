@@ -65,7 +65,6 @@ export default function UsersManager() {
 
     try {
       if (editing) {
-        console.log('Actualizando usuario con:', basePayload);
         await Users.update({ ...basePayload, id: form.id });
       } else {
         const createPayload = {
@@ -73,11 +72,11 @@ export default function UsersManager() {
           password: String(form.password || '').trim(),
         };
 
-        console.log('Creando usuario con:', createPayload);
         await Users.create(createPayload);
       }
     } catch (error) {
-      console.log('ERROR BACKEND:', error.response?.data);
+      setMessage(error.response?.data?.error || error.response?.data?.message || 'No se pudo guardar el usuario.');
+      setMessageType('error');
       return;
     }
 
@@ -117,10 +116,7 @@ export default function UsersManager() {
 
   const handleResetPassword = async (user) => {
     if (!canUpdatePassword) return;
-    const genericPassword = prompt(
-      `Contraseña genérica temporal para ${user.username}:`,
-      'aaud.123456'
-    );
+    const genericPassword = prompt(`Ingresa una contraseña temporal para ${user.username}:`);
     if (!genericPassword) return;
 
     try {
@@ -129,10 +125,8 @@ export default function UsersManager() {
       });
       setMessage('Contraseña restablecida correctamente');
       setMessageType('success');
-      alert(`Contraseña temporal asignada a ${user.username}: ${genericPassword}`);
     } catch (err) {
-      console.error('Error resetting password:', err);
-      setMessage('Error al restablecer la contraseña');
+      setMessage(err.response?.data?.error || 'Error al restablecer la contraseña');
       setMessageType('error');
     }
   };

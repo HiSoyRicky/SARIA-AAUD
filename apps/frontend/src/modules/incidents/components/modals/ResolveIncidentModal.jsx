@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import ModalLayer from '../../../../shared/components/ui/ModalLayer';
+import api from '../../../../shared/api/apiClient';
 
 function getStatusUI(status) {
   switch (status) {
@@ -322,23 +323,10 @@ function ResolveIncidentModal({ id_incident, onClose, onConfirm }) {
         setIncidentError('');
         setIncident(null);
 
-        const token = localStorage.getItem('token');
-
-        const res = await fetch(`/api/incidents/${id_incident}`, {
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-        });
-
-        if (!res.ok) {
-          throw new Error('No se pudo cargar el detalle de la incidencia.');
-        }
-
-        const data = await res.json();
+        const response = await api.get(`/api/incidents/${id_incident}`);
 
         if (alive) {
-          setIncident(data);
+          setIncident(response.data);
         }
       } catch (error) {
         console.error(error);

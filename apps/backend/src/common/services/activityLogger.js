@@ -1,8 +1,14 @@
 // activityLogger.js
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { logger } from '../logger.js';
 
 export const activityContext = new AsyncLocalStorage();
+const activityTransactionClient = new AsyncLocalStorage();
+
+export function runWithActivityLoggingTransaction(client, callback) {
+  return activityTransactionClient.run(client, callback);
+}
 
 export function runWithActivityLoggingSuppressed(models, callback) {
   const current = activityContext.getStore() || {};
@@ -64,6 +70,25 @@ const MANY_OPERATIONS = new Set([
   'deleteMany',
 ]);
 
+const SENSITIVE_FIELD_PATTERN = /(password|passwd|secret|token|authorization|cookie|api[_-]?key)/i;
+
+export function redactSensitiveValues(value) {
+  if (Array.isArray(value)) {
+    return value.map(redactSensitiveValues);
+  }
+
+  if (!value || typeof value !== 'object' || value instanceof Date) {
+    return value;
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, nestedValue]) => [
+      key,
+      SENSITIVE_FIELD_PATTERN.test(key) ? '[REDACTED]' : redactSensitiveValues(nestedValue),
+    ])
+  );
+}
+
 function toSafeJson(value) {
   if (value === undefined) {
     return null;
@@ -71,7 +96,7 @@ function toSafeJson(value) {
 
   try {
     return JSON.parse(
-      JSON.stringify(value, (_, nestedValue) => {
+      JSON.stringify(redactSensitiveValues(value), (_, nestedValue) => {
         if (typeof nestedValue === 'bigint') {
           return nestedValue.toString();
         }
@@ -174,12 +199,18 @@ export function getPrismaWithActivityLogger(prisma) {
             return query(args);
           }
 
+          const transactionClient = activityTransactionClient.getStore();
+          const auditPrisma = transactionClient ?? prisma;
           let oldValues = null;
 
           try {
-            oldValues = await fetchOldValues({ prisma, model, operation, args });
+            oldValues = await fetchOldValues({ prisma: auditPrisma, model, operation, args });
           } catch (e) {
-            console.log('Old value fetch error:', e.message);
+            logger.warn(
+              { model, errorName: e?.name || 'Error', errorCode: e?.code || null },
+              'No se pudo recuperar el valor previo para la bitácora'
+            );
+            if (transactionClient) throw e;
           }
 
           const action = resolveAction(operation, oldValues);
@@ -193,9 +224,10 @@ export function getPrismaWithActivityLogger(prisma) {
 
           if (action === 'UPDATE' && result?.id) {
             try {
-              const repository = prisma[model];
+              const repository = auditPrisma[model];
               newValues = await repository.findFirst({ where: { id: result.id } });
-            } catch {
+            } catch (error) {
+              if (transactionClient) throw error;
               // fallback al delta si falla
               newValues = getNewValues({ operation, args, oldValues });
             }
@@ -206,7 +238,7 @@ export function getPrismaWithActivityLogger(prisma) {
           const ctx = activityContext.getStore();
 
           try {
-            await prisma.activity_logs.create({
+            await auditPrisma.activity_logs.create({
               data: {
                 entity_type: ENTITY_MAP[model] || model,
                 entity_id: getEntityId({ model, operation, result, args }),
@@ -219,7 +251,11 @@ export function getPrismaWithActivityLogger(prisma) {
               },
             });
           } catch (err) {
-            console.error('Activity log error:', err);
+            logger.error(
+              { model, action, errorName: err?.name || 'Error', errorCode: err?.code || null },
+              'No se pudo guardar la bitácora de actividad'
+            );
+            if (transactionClient) throw err;
           }
 
           return result;

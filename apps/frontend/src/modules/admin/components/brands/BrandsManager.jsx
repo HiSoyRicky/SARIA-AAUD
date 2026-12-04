@@ -1,13 +1,15 @@
 // BrandsManager.jsx
 
 import { Plus } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import api from '../../../../shared/api/apiClient';
 import Modal from '../../../../shared/components/ui/Modal';
 import Pagination from '../../../../shared/components/ui/Pagination';
 import useAuth from '../../../../shared/hooks/useAuth';
 import normalizeCatalogName from '../../../../shared/utils/normalizeCatalogName';
 import BrandsTable from './BrandsTable';
+
+const API_URL = '/api/brands';
 
 export default function BrandsManager() {
   const { hasPermission } = useAuth();
@@ -24,20 +26,19 @@ export default function BrandsManager() {
   const [formError, setFormError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
-  const API_URL = `/api/brands`;
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
   const [search, setSearch] = useState('');
 
   //  Cargar marcas desde backend
-  const fetchBrands = async () => {
+  const fetchBrands = useCallback(async () => {
     try {
       const res = await api.get(API_URL);
       setBrands(res.data);
     } catch (err) {
       console.error('Error al cargar marcas:', err);
     }
-  };
+  }, []);
 
   const showSuccess = (text) => {
     setSuccessMessage(text);
@@ -53,7 +54,7 @@ export default function BrandsManager() {
 
   useEffect(() => {
     fetchBrands();
-  }, []);
+  }, [fetchBrands]);
 
   //  Agregar nueva marca
   const addBrand = async () => {

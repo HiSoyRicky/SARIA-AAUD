@@ -4,10 +4,18 @@ import AppError from '../../common/utils/AppError.js';
 const PRINTER_IP_MARKER = '\n\n[IP impresora (soporte): ';
 const MAX_INCIDENT_DESCRIPTION_LENGTH = 255;
 
+export function isPrivatePrinterIp(value) {
+  const ip = String(value || '').trim();
+  if (isIP(ip) !== 4) return false;
+
+  const [first, second] = ip.split('.').map(Number);
+  return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
+}
+
 export function splitPrinterIpDescription(value) {
   const description = String(value || '');
   const markerIndex = description.lastIndexOf(PRINTER_IP_MARKER);
-  if (markerIndex < 0 || !description.endsWith(']')) {
+  if (markerIndex < 0) {
     return { description, printerIps: [] };
   }
 
@@ -15,13 +23,13 @@ export function splitPrinterIpDescription(value) {
     .slice(markerIndex + PRINTER_IP_MARKER.length, -1)
     .split(',')
     .map((ip) => ip.trim());
-  if (!storedIps.length || storedIps.some((ip) => isIP(ip) === 0)) {
-    return { description, printerIps: [] };
-  }
+  const safeIps = storedIps.length && storedIps.every(isPrivatePrinterIp)
+    ? [...new Set(storedIps)]
+    : [];
 
   return {
     description: description.slice(0, markerIndex),
-    printerIps: [...new Set(storedIps)],
+    printerIps: safeIps,
   };
 }
 
@@ -31,7 +39,7 @@ export function getReporterIncidentDescription(value) {
 
 export function appendPrinterIpsToIncidentDescription(description, printerIps = []) {
   const cleanDescription = splitPrinterIpDescription(description).description.trimEnd();
-  const uniqueIps = [...new Set(printerIps.map((ip) => String(ip || '').trim()).filter((ip) => isIP(ip)))];
+  const uniqueIps = [...new Set(printerIps.map((ip) => String(ip || '').trim()).filter(isPrivatePrinterIp))];
   if (!uniqueIps.length) return cleanDescription;
 
   const result = `${cleanDescription}${PRINTER_IP_MARKER}${uniqueIps.join(', ')}]`;

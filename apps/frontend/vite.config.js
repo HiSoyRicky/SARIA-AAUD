@@ -1,6 +1,7 @@
 // vite.config.js
 
 import react from '@vitejs/plugin-react';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
@@ -8,10 +9,16 @@ import { defineConfig } from 'vite';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const API_URL = process.env.VITE_API_URL || 'http://localhost:3000';
+const { version: appVersion } = JSON.parse(
+  readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8')
+);
 
 export default defineConfig({
   plugins: [react()],
   base: '/',
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),
@@ -41,13 +48,5 @@ export default defineConfig({
   },
   build: {
     chunkSizeWarningLimit: 2000,
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          react: ['react', 'react-dom'],
-          ui: ['lucide-react', 'react-router-dom', 'axios', 'recharts'],
-        },
-      },
-    },
   },
 });

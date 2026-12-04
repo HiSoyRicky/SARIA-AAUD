@@ -1,59 +1,62 @@
 // Footer.jsx
 
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : null;
+
 function Footer() {
   const currentYear = new Date().getFullYear();
 
   return (
-    <footer className="text-white border-t border-white/10 bg-gradient-to-r from-slate-950 via-indigo-950 to-blue-900">
-      <div className="container px-4 py-4 mx-auto text-center">
-        {/* Identidad */}
-        <div className="text-center md:text-center">
-          <div className="text-center md:text-center">
-            <h3 className="flex items-center justify-center gap-2 text-lg font-extrabold tracking-wide">
-              <span>Sistema AAUD</span>
-            </h3>
-          </div>
+    <footer className="border-t border-white/10 bg-gradient-to-r from-slate-950 via-indigo-950 to-blue-900 text-white">
+      <div className="container mx-auto px-4 py-4 text-center">
+        <h3 className="text-lg font-extrabold tracking-wide">SARIA - AAUD</h3>
 
-          <p className="mt-1 text-sm text-white/70">Autoridad de Aseo Urbano y Domiciliario</p>
-        </div>
+        <p className="mt-1 text-sm text-white/70">Autoridad de Aseo Urbano y Domiciliario</p>
 
-        {/* Enlaces */}
-        <nav className="mt-3 mb-4 space-x-4 text-sm text-center">
+        <nav className="mb-4 mt-3 space-x-4 text-sm">
           <a
             href="https://www.aaud.gob.pa/"
             target="_blank"
             rel="noopener noreferrer"
-            className="transition text-white/70 hover:text-white"
+            className="text-white/70 transition hover:text-white"
           >
             Página oficial
           </a>
 
-          <span className="text-gray-500">|</span>
+          <span aria-hidden="true" className="text-gray-500">
+            |
+          </span>
 
           <a
-            href="https://www.aaud.gob.pa/index.asp?id=agencias"
+            href="https://www.aaud.gob.pa/node/53"
             target="_blank"
             rel="noopener noreferrer"
-            className="transition text-white/70 hover:text-white"
+            className="text-white/70 transition hover:text-white"
           >
             Contacto
           </a>
 
-          <span className="text-gray-500">|</span>
+          <span aria-hidden="true" className="text-gray-500">
+            |
+          </span>
 
           <a
             href="/"
             title="Ricardo Vargas - Desarrollador"
-            className="transition text-white/70 hover:text-white"
+            className="text-white/70 transition hover:text-white"
           >
             Inicio
           </a>
         </nav>
 
-        {/* Copyright */}
-        <p className="text-sm text-white/70">
-          &copy; {currentYear} AAUD. Todos los derechos reservados.
-        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2 text-sm text-white/70">
+          <p>&copy; {currentYear} AAUD. Todos los derechos reservados.</p>
+
+          {APP_VERSION && (
+            <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-blue-200">
+              v{APP_VERSION}
+            </span>
+          )}
+        </div>
       </div>
     </footer>
   );

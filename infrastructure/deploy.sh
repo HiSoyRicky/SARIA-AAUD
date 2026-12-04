@@ -81,6 +81,7 @@ node "$PUBLISH" prepare "$APP_DIR/apps/frontend/dist" "$RELEASES" "$RELEASE_NAME
 node "$PUBLISH" verify "$RELEASE_PATH"
 
 log 'Reiniciando backend y comprobando /health...'
+export NODE_ENV=production
 if pm2_cmd describe "$PM2_NAME" >/dev/null 2>&1; then
   pm2_cmd restart "$PM2_NAME" --update-env
 else

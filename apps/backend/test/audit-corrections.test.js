@@ -24,18 +24,19 @@ import {
   mapTonerRequestOptions,
 } from '../src/modules/incidents/incidents.dto.js';
 import {
+  findPrinterModelsWithTonersByLocationDepartment,
   hasIncidentAssigneeColumn,
   queryIncidentsWithAssignmentFallback,
 } from '../src/modules/incidents/incidents.repository.js';
-import { publicIncidentCreateLimiter } from '../src/modules/incidents/incidents.routes.js';
+import incidentsRouter, {
+  publicIncidentCreateLimiter,
+} from '../src/modules/incidents/incidents.routes.js';
 import { registerIncidentCreationRoutes } from '../src/modules/incidents/incidentCreation.routes.js';
 import ubicationsRouter from '../src/modules/ubications/ubications.routes.js';
 import departmentsRouter from '../src/modules/departments/departments.routes.js';
-import incidentsRouter from '../src/modules/incidents/incidents.routes.js';
 import {
   createIncidentBodySchema,
   incidentUpdateBodySchema,
-  validateCreateIncident,
 } from '../src/modules/incidents/incidents.validator.js';
 import {
   buildCreateData,
@@ -182,6 +183,24 @@ test('las opciones públicas de tóner no incluyen IPs de impresoras', () => {
   assert.equal(Object.hasOwn(options.printers[0], 'printer_ips'), false);
 });
 
+test('las opciones de tóner buscan modelos con impresoras legacy o centrales en su ubicación', async () => {
+  let query;
+  const models = await findPrinterModelsWithTonersByLocationDepartment({
+    id_ubication: '2',
+    id_department: '9',
+    db: { models: { findMany: async (args) => { query = args; return []; } } },
+  });
+
+  assert.deepEqual(models, []);
+  assert.deepEqual(query.where.devices, { name: 'Impresora' });
+  assert.equal(query.where.OR.length, 2);
+  assert.equal(query.where.OR[0].inventory_devices.some.inventory.is.id_ubication, 2);
+  assert.equal(query.where.OR[0].inventory_devices.some.inventory.is.id_department, 9);
+  assert.equal(query.where.OR[1].inventoryItemDevices.some.device.name, 'Impresora');
+  assert.equal(query.where.OR[1].inventoryItemDevices.some.item.is.id_ubication, 2);
+  assert.equal(query.where.OR[1].inventoryItemDevices.some.item.is.id_department, 9);
+});
+
 test('la IP se deriva del equipo instalado y se anexa al mismo description almacenado', async () => {
   let query;
   const printerIps = await resolveTonerPrinterIps({
@@ -203,23 +222,26 @@ test('la IP se deriva del equipo instalado y se anexa al mismo description almac
               { ip: null },
               { ip: '10.20.1.46' },
             ],
+            inventoryItemDevices: [{ ip: '10.20.1.46' }, { ip: '10.20.1.47' }],
           };
         },
       },
     },
   });
 
-  assert.deepEqual(printerIps, ['10.20.1.45', '10.20.1.46']);
+  assert.deepEqual(printerIps, ['10.20.1.45', '10.20.1.46', '10.20.1.47']);
   assert.equal(query.where.id, 4);
   assert.equal(query.where.toners.some.id, 8);
-  assert.equal(query.where.inventory_devices.some.inventory.is.id_ubication, 2);
-  assert.equal(query.where.inventory_devices.some.inventory.is.id_department, 9);
+  assert.equal(query.where.OR[0].inventory_devices.some.inventory.is.id_ubication, 2);
+  assert.equal(query.where.OR[0].inventory_devices.some.inventory.is.id_department, 9);
+  assert.equal(query.where.OR[1].inventoryItemDevices.some.item.is.id_ubication, 2);
+  assert.equal(query.where.OR[1].inventoryItemDevices.some.item.is.id_department, 9);
 
   const storedDescription = appendPrinterIpsToIncidentDescription(
     'Kyocera | TASKalfa | TK-8337C (Cian)',
     printerIps
   );
-  assert.match(storedDescription, /IP impresora \(soporte\): 10\.20\.1\.45, 10\.20\.1\.46/);
+  assert.match(storedDescription, /IP impresora \(soporte\): 10\.20\.1\.45, 10\.20\.1\.46, 10\.20\.1\.47/);
   assert.equal(
     getReporterIncidentDescription(storedDescription),
     'Kyocera | TASKalfa | TK-8337C (Cian)'
@@ -326,6 +348,19 @@ test('la incidencia pública usa siempre el usuario genérico y no acepta id_use
     }).success,
     false
   );
+  const validBody = {
+    reporter_name: 'Reportante de prueba',
+    id_ubication: 1,
+    id_department: 2,
+    id_category: 3,
+    description: 'Incidencia de prueba',
+  };
+  assert.equal(createIncidentBodySchema.safeParse({ ...validBody, id_item_device: 45 }).success, true);
+  assert.equal(
+    createIncidentBodySchema.safeParse({ ...validBody, id_printer_device: 45, id_item_device: 45 }).success,
+    false
+  );
+  assert.equal(createIncidentBodySchema.safeParse({ ...validBody, id_item_device: 0 }).success, false);
 });
 
 test('el IP registrado usa el IP resuelto por Express y no un X-Forwarded-For arbitrario', () => {
@@ -572,8 +607,25 @@ test('la creación de traslado bloquea el activo antes de revisar solicitudes pe
     inventory_items: {
       async findUnique() {
         calls.push(['item']);
-        return { id: 15, device_details: null };
+        return {
+          id: 15,
+          tag: 'AAUD-15',
+          id_ubication: 1,
+          id_department: 1,
+          id_administrative_area: null,
+          device_details: null,
+        };
       },
+    },
+    ubications: {
+      findUnique: async ({ where }) => ({ id: where.id, name: 'Ubicación de prueba' }),
+    },
+    departments: {
+      findUnique: async ({ where }) => ({
+        id: where.id,
+        name: 'Departamento de prueba',
+        id_ubication: 1,
+      }),
     },
     inventory_transfer_requests: {
       async findFirst() {

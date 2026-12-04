@@ -168,7 +168,7 @@ export const ensurePermissionsByCodes = async (codes = []) => {
   let pairs = [];
   try {
     pairs = uniqueCodes.map((code) => splitPermissionCode(code));
-  } catch (_error) {
+  } catch {
     throw new AppError('Formato de permiso inválido', 400, 'INVALID_PERMISSIONS');
   }
   let found = [];
@@ -351,6 +351,11 @@ export const hasPermissionCode = ({ grantedCodes = [], requiredCode }) => {
     grantedSet.has(`*.${action}`)
   );
 };
+
+export const expandPermissionCodes = (permissionCodes = []) =>
+  PERMISSION_CODES.filter((permissionCode) =>
+    hasPermissionCode({ grantedCodes: permissionCodes, requiredCode: permissionCode })
+  );
 
 export const getResolvedUserPermissionCodes = async (user) => {
   if (!user) {

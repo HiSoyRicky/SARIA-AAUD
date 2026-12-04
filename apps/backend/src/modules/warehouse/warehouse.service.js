@@ -383,8 +383,10 @@ export const createBatchOut = async ({ payload, currentUser }) => {
   }));
   const uniqueIds = new Set(items.map((line) => line.itemId));
   if (uniqueIds.size !== items.length) throw new AppError('No repita el mismo insumo en el despacho', 400);
-  const catalogItems = await Promise.all(items.map((line) => repository.findItemById(line.itemId)));
-  if (catalogItems.some((item) => !item || !item.active)) throw new AppError('Uno de los insumos no existe o está inactivo', 400);
+  const catalogItems = await repository.findItemsByIds(items.map((line) => line.itemId));
+  if (catalogItems.length !== items.length || catalogItems.some((item) => !item.active)) {
+    throw new AppError('Uno de los insumos no existe o está inactivo', 400);
+  }
   const ubication = await repository.findUbicationById(ubicationId);
   const department = await repository.findDepartmentById(departmentId);
   if (!ubication || !department) throw new AppError('Ubicación o departamento inválido', 400);
@@ -419,8 +421,10 @@ export const createBatchIn = async ({ payload, currentUser }) => {
   }
   const sessionUser = await repository.findUserById(currentUser?.id);
   const receiverName = normalizeRequiredText(sessionUser?.nombre_completo || sessionUser?.username, 'El receptor');
-  const catalogItems = await Promise.all(items.map((line) => repository.findItemById(line.itemId)));
-  if (catalogItems.some((item) => !item || !item.active)) throw new AppError('Uno de los insumos no existe o está inactivo', 400);
+  const catalogItems = await repository.findItemsByIds(items.map((line) => line.itemId));
+  if (catalogItems.length !== items.length || catalogItems.some((item) => !item.active)) {
+    throw new AppError('Uno de los insumos no existe o está inactivo', 400);
+  }
   return (await repository.createBatchInWithStock({
     items,
     ubicationId: warehouseDepartment.id_ubication,

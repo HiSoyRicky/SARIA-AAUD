@@ -1,18 +1,18 @@
 // useIncidentForm.js
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'react-toastify';
 import { incidentSchema } from '../schemas/incident.schema';
 import { getCategories, Incidents } from '../services/incidents.api';
-import { mergeTonerDescription } from '../utils/tonerForm';
+import {
+  mergeTonerDescription,
+  TONER_COLOR_LABELS as BASE_TONER_COLOR_LABELS,
+} from '../utils/tonerForm';
 
 const TONER_COLOR_LABELS = {
-  BLACK: 'Negro',
-  CYAN: 'Cian',
-  MAGENTA: 'Magenta',
-  YELLOW: 'Amarillo',
+  ...BASE_TONER_COLOR_LABELS,
   TRI_COLOR: 'Tres Colores',
 };
 
@@ -71,6 +71,7 @@ export function useIncidentForm({ onSubmit }) {
       other_category_detail: '',
       id_printer_model: '',
       id_printer_device: '',
+      id_item_device: '',
       toner_color: '',
       id_toner: '',
     },
@@ -90,13 +91,16 @@ export function useIncidentForm({ onSubmit }) {
   const isTonerCategory = selectedCategoryNameNormalized.includes('toner');
   const isOtherCategory = selectedCategoryNameNormalized.includes('otro');
 
-  const setFieldValueIfChanged = (fieldName, nextValue, options) => {
-    const currentValue = getValues(fieldName);
-    if (String(currentValue ?? '') === String(nextValue ?? '')) {
-      return;
-    }
-    setValue(fieldName, nextValue, options);
-  };
+  const setFieldValueIfChanged = useCallback(
+    (fieldName, nextValue, options) => {
+      const currentValue = getValues(fieldName);
+      if (String(currentValue ?? '') === String(nextValue ?? '')) {
+        return;
+      }
+      setValue(fieldName, nextValue, options);
+    },
+    [getValues, setValue]
+  );
 
   const selectedPrinter = useMemo(() => {
     const printerId = Number(selectedPrinterModelId);
@@ -182,6 +186,7 @@ export function useIncidentForm({ onSubmit }) {
       shouldDirty: false,
     });
     setFieldValueIfChanged('id_printer_device', '', { shouldDirty: false });
+    setFieldValueIfChanged('id_item_device', '', { shouldDirty: false });
     setFieldValueIfChanged('toner_color', '', {
       shouldValidate: false,
       shouldDirty: false,
@@ -190,7 +195,7 @@ export function useIncidentForm({ onSubmit }) {
       shouldValidate: false,
       shouldDirty: false,
     });
-  }, [clearErrors, isTonerCategory]);
+  }, [clearErrors, isTonerCategory, setFieldValueIfChanged]);
 
   useEffect(() => {
     if (!isTonerCategory) return;
@@ -206,6 +211,8 @@ export function useIncidentForm({ onSubmit }) {
         shouldValidate: true,
         shouldDirty: true,
       });
+      setFieldValueIfChanged('id_printer_device', '', { shouldDirty: true });
+      setFieldValueIfChanged('id_item_device', '', { shouldDirty: true });
       setFieldValueIfChanged('toner_color', '', {
         shouldValidate: true,
         shouldDirty: true,
@@ -284,7 +291,7 @@ export function useIncidentForm({ onSubmit }) {
     return () => {
       ignore = true;
     };
-  }, [getValues, isTonerCategory, selectedDepartmentId, selectedUbicationId]);
+  }, [getValues, isTonerCategory, selectedDepartmentId, selectedUbicationId, setFieldValueIfChanged]);
 
   useEffect(() => {
     if (!isTonerCategory) return;
@@ -326,7 +333,7 @@ export function useIncidentForm({ onSubmit }) {
       shouldValidate: false,
       shouldDirty: true,
     });
-  }, [clearErrors, isTonerCategory, selectedPrinter, selectedTonerColor]);
+  }, [clearErrors, isTonerCategory, selectedPrinter, selectedTonerColor, setFieldValueIfChanged]);
 
   useEffect(() => {
     if (!isTonerCategory) return;
@@ -357,7 +364,7 @@ export function useIncidentForm({ onSubmit }) {
       shouldDirty: true,
     });
     clearErrors(['description', 'toner_color']);
-  }, [clearErrors, isTonerCategory, selectedPrinter, selectedTonerColor, tonerDescription]);
+  }, [clearErrors, getValues, isTonerCategory, selectedPrinter, selectedTonerColor, setFieldValueIfChanged, tonerDescription]);
 
   const handleUbiDepChange = ({ id_ubication, id_department, ubication_name, department_name }) => {
     setValue('id_ubication', id_ubication ?? '', {
@@ -375,6 +382,7 @@ export function useIncidentForm({ onSubmit }) {
 
     if (isTonerCategory) {
       setFieldValueIfChanged('id_printer_device', '', { shouldDirty: true });
+      setFieldValueIfChanged('id_item_device', '', { shouldDirty: true });
       setFieldValueIfChanged('id_printer_model', '', {
         shouldValidate: true,
         shouldDirty: true,

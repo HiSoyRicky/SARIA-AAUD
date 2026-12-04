@@ -1,10 +1,12 @@
 // exportExcel.js
 
-import ExcelJS from 'exceljs';
-import { saveAs } from 'file-saver';
 import { formatDateTime as formatDateTimeUi, toDateOnlyInputValue } from './formatDate';
 
 async function exportToExcel({ sheetName, columns, rows, fileName }) {
+  const [{ default: ExcelJS }, { saveAs }] = await Promise.all([
+    import('exceljs'),
+    import('file-saver'),
+  ]);
   const workbook = new ExcelJS.Workbook();
   const worksheet = workbook.addWorksheet(sheetName);
 

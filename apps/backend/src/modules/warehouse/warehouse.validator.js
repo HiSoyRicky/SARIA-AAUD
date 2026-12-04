@@ -8,6 +8,8 @@ import {
 } from '../../common/utils/zodValidation.js';
 import { MOVEMENT_TYPES } from './warehouse.service.js';
 
+export const MAX_BATCH_ITEMS = 100;
+
 const idempotencyKeySchema = z
   .string()
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i, {
@@ -89,7 +91,8 @@ const createBatchOutBodySchema = z.object({
         quantity: zRequiredInt('Cantidad inválida', { min: 1 }),
       })
     )
-    .min(1, 'Debe agregar al menos un insumo'),
+    .min(1, 'Debe agregar al menos un insumo')
+    .max(MAX_BATCH_ITEMS, `No puede agregar más de ${MAX_BATCH_ITEMS} insumos por lote`),
 });
 
 const createBatchInBodySchema = z.object({
@@ -103,7 +106,8 @@ const createBatchInBodySchema = z.object({
         quantity: zRequiredInt('Cantidad inválida', { min: 1 }),
       })
     )
-    .min(1, 'Debe agregar al menos un insumo'),
+    .min(1, 'Debe agregar al menos un insumo')
+    .max(MAX_BATCH_ITEMS, `No puede agregar más de ${MAX_BATCH_ITEMS} insumos por lote`),
 });
 
 export const validateListWarehouse = validateZod({ query: listQuerySchema });

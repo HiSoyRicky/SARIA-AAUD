@@ -1,3 +1,10 @@
+export const TONER_COLOR_LABELS = {
+  BLACK: 'Negro',
+  CYAN: 'Cian',
+  MAGENTA: 'Magenta',
+  YELLOW: 'Amarillo',
+};
+
 export function mergeTonerDescription(current, previous, next) {
   const text = current || '';
   const userText = previous && text.startsWith(previous)

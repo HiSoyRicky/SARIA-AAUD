@@ -3,6 +3,19 @@
 export const DEFAULT_PAGE = 1;
 export const DEFAULT_LIMIT = 25;
 export const MAX_LIMIT = 200;
+export const TECHNOLOGY_SCOPE_WHERE = {
+  OR: [
+    { asset_classification_rule_id: null },
+    {
+      asset_classification_rule: {
+        is: {
+          asset_type: { is: { code: 'TECHNOLOGY' } },
+          extension: { is: { code: 'DEVICES' } },
+        },
+      },
+    },
+  ],
+};
 export const ALLOWED_HISTORY_ACTIONS = new Set(['CREATE', 'UPDATE', 'DELETE']);
 export const IGNORED_DIFF_FIELDS = new Set([
   'id',

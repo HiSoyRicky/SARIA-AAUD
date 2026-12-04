@@ -1,9 +1,9 @@
 // DeviceDeletePrint.jsx
 
-import FranjaInferior from '@/assets/images/FranjaInferior.png';
-import LogoDerecha from '@/assets/images/LogoDerecha.png';
-import LogoIzquierda from '@/assets/images/LogoIzquierda.png';
-import MarcaAgua from '@/assets/images/marca-agua.png';
+import FranjaInferior from '@/assets/images/FranjaInferior.webp';
+import LogoDerecha from '@/assets/images/LogoDerecha.webp';
+import LogoIzquierda from '@/assets/images/LogoIzquierda.webp';
+import MarcaAgua from '@/assets/images/marca-agua.webp';
 import { forwardRef } from 'react';
 
 const DeletePrint = forwardRef(function DeletePrint({ device = {}, fecha = [] }, ref) {

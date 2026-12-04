@@ -49,7 +49,7 @@ class ErrorBoundary extends Component {
       `Name: ${error?.name || 'N/A'}`,
       `Stack:\n${error?.stack || 'N/A'}`,
       `ComponentStack:\n${errorInfo?.componentStack || 'N/A'}`,
-      `URL: ${window.location.href}`,
+      `URL: ${window.location.origin}`,
       `UserAgent: ${navigator.userAgent}`,
       `Time: ${new Date().toISOString()}`,
     ].join('\n\n');

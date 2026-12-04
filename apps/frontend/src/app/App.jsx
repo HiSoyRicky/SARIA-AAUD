@@ -1,56 +1,101 @@
 // App.jsx
 
+import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
-import ForcedPasswordChangePage from '../modules/auth/pages/ForcedPasswordChangePage';
+import AdminRoute from '../modules/admin/AdminRoute';
 import LoginPage from '../modules/auth/pages/LoginPage';
+import PrivateLayout from '../shared/components/layout/PrivateLayout';
+import useAuth from '../shared/hooks/useAuth';
+import { getDefaultRoute } from '../shared/utils/accessRoutes';
 import { useMaintenance } from './MaintenanceContext.jsx';
 import MaintenancePage from './MaintenancePage.jsx';
 import NotFoundPage from './NotFoundPage';
 import SessionTimeoutManager from './SessionTimeoutManager';
 
-// Incidencias
-import CreateIncidentPage from '../modules/incidents/pages/CreateIncidentPage';
-import IncidentDetails from '../modules/incidents/pages/IncidentDetails';
-import IncidentsMonitorPage from '../modules/incidents/pages/IncidentsMonitorPage';
-import IncidentsPage from '../modules/incidents/pages/IncidentsPage';
+const ForcedPasswordChangePage = lazy(
+  () => import('../modules/auth/pages/ForcedPasswordChangePage')
+);
+const CreateIncidentPage = lazy(() => import('../modules/incidents/pages/CreateIncidentPage'));
+const IncidentDetails = lazy(() => import('../modules/incidents/pages/IncidentDetails'));
+const IncidentsMonitorPage = lazy(() => import('../modules/incidents/pages/IncidentsMonitorPage'));
+const IncidentsPage = lazy(() => import('../modules/incidents/pages/IncidentsPage'));
+const ActivityLogsPage = lazy(() => import('../modules/activity/pages/ActivityLogsPage'));
+const Dashboard = lazy(() => import('../modules/dashboard/pages/Dashboard'));
+const NoAccessPage = lazy(() => import('../shared/components/pages/NoAccessPage'));
+const ProfilePage = lazy(() => import('../modules/auth/pages/ProfilePage'));
+const InventoryMovementsPage = lazy(
+  () => import('../modules/inventory/devices/pages/InventoryMovementsPage')
+);
+const InventoryPage = lazy(() => import('../modules/inventory/devices/pages/InventoryPage'));
+const TonerMovementsPage = lazy(
+  () => import('../modules/inventory/toners/pages/TonerMovementsPage')
+);
+const TonersPage = lazy(() => import('../modules/inventory/toners/pages/TonersPage'));
+const WarehousePage = lazy(() => import('../modules/warehouse/pages/WarehousePage'));
+const BrandsManager = lazy(() => import('../modules/admin/components/brands/BrandsManager'));
+const ClassificationRulesManager = lazy(
+  () => import('../modules/admin/components/classificationRules/ClassificationRulesManager')
+);
+const DepartmentsManager = lazy(
+  () => import('../modules/admin/components/departments/DepartmentManager')
+);
+const DevicesManager = lazy(() => import('../modules/admin/components/devices/DevicesManager'));
+const ModelsManager = lazy(() => import('../modules/admin/components/models/ModelsManager'));
+const VehicleCatalogManager = lazy(
+  () => import('../modules/admin/components/vehicleCatalog/VehicleCatalogManager')
+);
+const NotificationRecipientsManager = lazy(
+  () => import('../modules/admin/components/notifications/NotificationRecipientsManager')
+);
+const PermissionsManager = lazy(
+  () => import('../modules/admin/components/permissions/PermissionsManager')
+);
+const RolesManager = lazy(() => import('../modules/admin/components/roles/RolesManager'));
+const StatusManager = lazy(() => import('../modules/admin/components/status/StatusManager'));
+const TonersManager = lazy(() => import('../modules/admin/components/toners/TonersManager'));
+const TransferRequestsManager = lazy(
+  () => import('../modules/admin/components/transfers/TransferRequestsManager')
+);
+const CreationRequestsManager = lazy(
+  () => import('../modules/admin/components/creationRequests/CreationRequestsManager')
+);
+const UbicationsManager = lazy(
+  () => import('../modules/admin/components/ubications/UbicationsManager')
+);
+const UsersManager = lazy(() => import('../modules/admin/components/users/UsersManager'));
+const WarehouseItemsManager = lazy(
+  () => import('../modules/admin/components/warehouseItems/WarehouseItemsManager')
+);
+const AdminPage = lazy(() => import('../modules/admin/pages/AdminPage'));
 
-import ActivityLogsPage from '../modules/activity/pages/ActivityLogsPage';
-import Dashboard from '../modules/dashboard/pages/Dashboard';
-import NoAccessPage from '../shared/components/pages/NoAccessPage';
-import useAuth from '../shared/hooks/useAuth';
-import { getDefaultRoute } from '../shared/utils/accessRoutes';
-
-// Inventario
-import ProfilePage from '../modules/auth/pages/ProfilePage';
-import InventoryMovementsPage from '../modules/inventory/devices/pages/InventoryMovementsPage';
-import InventoryPage from '../modules/inventory/devices/pages/InventoryPage';
-import TonerMovementsPage from '../modules/inventory/toners/pages/TonerMovementsPage';
-import TonersPage from '../modules/inventory/toners/pages/TonersPage';
-import WarehousePage from '../modules/warehouse/pages/WarehousePage';
-
-// Rutas de administración
-import AdminRoute from '../modules/admin/AdminRoute';
-import BrandsManager from '../modules/admin/components/brands/BrandsManager';
-import ClassificationRulesManager from '../modules/admin/components/classificationRules/ClassificationRulesManager';
-import DepartmentsManager from '../modules/admin/components/departments/DepartmentManager';
-import DevicesManager from '../modules/admin/components/devices/DevicesManager';
-import ModelsManager from '../modules/admin/components/models/ModelsManager';
-import VehicleCatalogManager from '../modules/admin/components/vehicleCatalog/VehicleCatalogManager';
-import NotificationRecipientsManager from '../modules/admin/components/notifications/NotificationRecipientsManager';
-import PermissionsManager from '../modules/admin/components/permissions/PermissionsManager';
-import RolesManager from '../modules/admin/components/roles/RolesManager';
-import StatusManager from '../modules/admin/components/status/StatusManager';
-import TonersManager from '../modules/admin/components/toners/TonersManager';
-import TransferRequestsManager from '../modules/admin/components/transfers/TransferRequestsManager';
-import CreationRequestsManager from '../modules/admin/components/creationRequests/CreationRequestsManager';
-import UbicationsManager from '../modules/admin/components/ubications/UbicationsManager';
-import UsersManager from '../modules/admin/components/users/UsersManager';
-import WarehouseItemsManager from '../modules/admin/components/warehouseItems/WarehouseItemsManager';
-import AdminPage from '../modules/admin/pages/AdminPage';
-
-import PrivateLayout from '../shared/components/layout/PrivateLayout';
+function RouteLoadingSkeleton() {
+  return (
+    <main
+      role="status"
+      aria-busy="true"
+      aria-label="Cargando página"
+      className="mx-auto min-h-[60vh] w-full max-w-[1600px] animate-pulse space-y-5 p-4 sm:p-6 motion-reduce:animate-none"
+    >
+      <span className="sr-only">Cargando página</span>
+      <div aria-hidden="true" className="space-y-5">
+        <div className="h-8 w-48 rounded bg-slate-200" />
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {Array.from({ length: 4 }, (_, index) => (
+            <div key={index} className="h-24 rounded-xl border border-slate-200 bg-white" />
+          ))}
+        </div>
+        <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
+          <div className="h-10 rounded bg-slate-100" />
+          {Array.from({ length: 6 }, (_, index) => (
+            <div key={index} className="h-12 rounded bg-slate-100" />
+          ))}
+        </div>
+      </div>
+    </main>
+  );
+}
 
 // Componente para proteger rutas
 const PrivateRoute = ({ children, allowedUserTypes, allowForcedPasswordChange = false }) => {
@@ -128,9 +173,7 @@ function App() {
 
   // Muestra un loader mientras se verifica la autenticación inicial
   if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">Cargando aplicación...</div>
-    );
+    return <div className="flex items-center justify-center min-h-screen">Cargando sistema...</div>;
   }
 
   // Muestra la pantalla de mantenimiento
@@ -141,275 +184,286 @@ function App() {
   return (
     <>
       <SessionTimeoutManager />
-      <Routes>
-        {/* Login público */}
-        <Route path="/login" element={<LoginPage />} />
+      <Suspense fallback={<RouteLoadingSkeleton />}>
+        <Routes>
+          {/* Login público */}
+          <Route path="/login" element={<LoginPage />} />
 
-        <Route
-          path="/cambiar-contraseña"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['trabajador', 'admin', 'tecnico', 'consultor', 'custom']}
-              allowForcedPasswordChange
-            >
-              <ForcedPasswordChangePage />
-            </PrivateRoute>
-          }
-        />
-
-        {/* Incidencias */}
-        <Route
-          path="/"
-          element={isAuthenticated ? <DefaultLandingRedirect /> : <Navigate to="/login" replace />}
-        />
-
-        <Route
-          path="/sin-acceso"
-          element={
-            <PrivateRoute>
-              <NoAccessPage />
-            </PrivateRoute>
-          }
-        />
-
-        {/* Ruta pública para ver detalles de incidencia con token */}
-        <Route path="/incidencias/view" element={<IncidentDetails />} />
-
-        {/* Página principal de incidencias protegida */}
-        <Route
-          path="/incidencias"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <AnyPermissionRoute permissions={['incidents.read', 'incidents.create']}>
-                <PrivateLayout>
-                  <IncidentsPage />
-                </PrivateLayout>
-              </AnyPermissionRoute>
-            </PrivateRoute>
-          }
-        />
-
-        <Route path="/crear-incidencia" element={<CreateIncidentPage />} />
-
-        {/* Ruta para ver detalles de una incidencia */}
-        <Route
-          path="/incidencias/:id"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <IncidentDetails />
-            </PrivateRoute>
-          }
-        />
-
-        {/* Monitor de incidencias */}
-        <Route
-          path="/incidencias/monitor"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <PermissionRoute permission="incidents.read">
-                <IncidentsMonitorPage />
-              </PermissionRoute>
-            </PrivateRoute>
-          }
-        />
-
-        {/* Página de inventario protegida */}
-        <Route
-          path="/inventario/equipos"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <AnyPermissionRoute permissions={['inventory.read', 'warehouse_stock.read']}>
-                <EquiposRoute>
-                  <PrivateLayout>
-                    <InventoryPage />
-                  </PrivateLayout>
-                </EquiposRoute>
-              </AnyPermissionRoute>
-            </PrivateRoute>
-          }
-        />
-
-        <Route
-          path="/inventario/bienes"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <AnyPermissionRoute permissions={['inventory.read']}>
-                <PrivateLayout>
-                  <InventoryPage scope="bienes" />
-                </PrivateLayout>
-              </AnyPermissionRoute>
-            </PrivateRoute>
-          }
-        />
-
-        <Route
-          path="/inventario/equipos/history"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <PermissionRoute permission="inventory.read">
-                <PrivateLayout>
-                  <InventoryMovementsPage />
-                </PrivateLayout>
-              </PermissionRoute>
-            </PrivateRoute>
-          }
-        />
-
-        {/* Ruta para ver el inventario de los toners */}
-        <Route
-          path="/inventario/toners"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <PermissionRoute permission="toners.read">
-                <PrivateLayout>
-                  <TonersPage />
-                </PrivateLayout>
-              </PermissionRoute>
-            </PrivateRoute>
-          }
-        />
-
-        {/* Ruta para ver el historial del inventario de los toners */}
-        <Route
-          path="/inventario/toners/history"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <PermissionRoute permission="toner_movements.read">
-                <PrivateLayout>
-                  <TonerMovementsPage />
-                </PrivateLayout>
-              </PermissionRoute>
-            </PrivateRoute>
-          }
-        />
-
-        <Route
-          path="/almacen"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <PermissionRoute permission="warehouse_stock.read">
-                <PrivateLayout>
-                  <WarehousePage />
-                </PrivateLayout>
-              </PermissionRoute>
-            </PrivateRoute>
-          }
-        />
-        <Route
-          path="/almacen/historial"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <PermissionRoute permission="warehouse_movements.read">
-                <PrivateLayout>
-                  <WarehousePage historyOnly />
-                </PrivateLayout>
-              </PermissionRoute>
-            </PrivateRoute>
-          }
-        />
-
-        <Route
-          path="/perfil"
-          element={
-            <PrivateRoute>
-              <PrivateLayout>
-                <ProfilePage />
-              </PrivateLayout>
-            </PrivateRoute>
-          }
-        />
-
-        <Route
-          path="/dashboard"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <AnyPermissionRoute permissions={['incidents.read', 'inventory.read', 'toners.read', 'warehouse_stock.read']}>
-                <PrivateLayout>
-                  <Dashboard />
-                </PrivateLayout>
-              </AnyPermissionRoute>
-            </PrivateRoute>
-          }
-        />
-
-        <Route
-          path="/actividad"
-          element={
-            <PrivateRoute
-              allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
-            >
-              <PermissionRoute permission="admin.panel.read">
-                <PermissionRoute permission="users.read">
-                  <PrivateLayout>
-                    <ActivityLogsPage />
-                  </PrivateLayout>
-                </PermissionRoute>
-              </PermissionRoute>
-            </PrivateRoute>
-          }
-        />
-
-        <Route
-          path="/admin"
-          element={
-            <AdminRoute>
-              <PrivateLayout>
-                <AdminPage />
-              </PrivateLayout>
-            </AdminRoute>
-          }
-        >
-          <Route path="devices" element={<DevicesManager />} />
-          <Route path="classification-rules" element={<ClassificationRulesManager />} />
-          <Route path="users" element={<UsersManager />} />
-          <Route path="ubications" element={<UbicationsManager />} />
-          <Route path="models" element={<ModelsManager />} />
-          <Route path="vehicle-catalog" element={<VehicleCatalogManager />} />
-          <Route path="brands" element={<BrandsManager />} />
-          <Route path="departments" element={<DepartmentsManager />} />
-          <Route path="statuses" element={<StatusManager />} />
-          <Route path="toners" element={<TonersManager />} />
-          <Route path="warehouse-items" element={<WarehouseItemsManager />} />
-          <Route path="permissions" element={<PermissionsManager />} />
-          <Route path="roles" element={<RolesManager />} />
-          <Route path="notifications" element={<NotificationRecipientsManager />} />
-          <Route path="transfers" element={<TransferRequestsManager />} />
-          <Route path="creation-requests" element={<CreationRequestsManager />} />
           <Route
-            index
+            path="/cambiar-contraseña"
             element={
-              <div className="flex items-center justify-center h-[40vh]">
-                <span className="text-3xl font-bold text-gray-700">Selecciona una opción</span>
-              </div>
+              <PrivateRoute
+                allowedUserTypes={['trabajador', 'admin', 'tecnico', 'consultor', 'custom']}
+                allowForcedPasswordChange
+              >
+                <ForcedPasswordChangePage />
+              </PrivateRoute>
             }
           />
-        </Route>
 
-        {/* Ruta 404 */}
-        <Route path="*" element={<NotFoundPage />} />
-      </Routes>
+          {/* Incidencias */}
+          <Route
+            path="/"
+            element={
+              isAuthenticated ? <DefaultLandingRedirect /> : <Navigate to="/login" replace />
+            }
+          />
+
+          <Route
+            path="/sin-acceso"
+            element={
+              <PrivateRoute>
+                <NoAccessPage />
+              </PrivateRoute>
+            }
+          />
+
+          {/* Ruta pública para ver detalles de incidencia con token */}
+          <Route path="/incidencias/view" element={<IncidentDetails />} />
+
+          {/* Página principal de incidencias protegida */}
+          <Route
+            path="/incidencias"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <AnyPermissionRoute permissions={['incidents.read', 'incidents.create']}>
+                  <PrivateLayout>
+                    <IncidentsPage />
+                  </PrivateLayout>
+                </AnyPermissionRoute>
+              </PrivateRoute>
+            }
+          />
+
+          <Route path="/crear-incidencia" element={<CreateIncidentPage />} />
+
+          {/* Ruta para ver detalles de una incidencia */}
+          <Route
+            path="/incidencias/:id"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <IncidentDetails />
+              </PrivateRoute>
+            }
+          />
+
+          {/* Monitor de incidencias */}
+          <Route
+            path="/incidencias/monitor"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <PermissionRoute permission="incidents.read">
+                  <IncidentsMonitorPage />
+                </PermissionRoute>
+              </PrivateRoute>
+            }
+          />
+
+          {/* Página de inventario protegida */}
+          <Route
+            path="/inventario/equipos"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <AnyPermissionRoute permissions={['inventory.read', 'warehouse_stock.read']}>
+                  <EquiposRoute>
+                    <PrivateLayout>
+                      <InventoryPage />
+                    </PrivateLayout>
+                  </EquiposRoute>
+                </AnyPermissionRoute>
+              </PrivateRoute>
+            }
+          />
+
+          <Route
+            path="/inventario/bienes"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <AnyPermissionRoute permissions={['inventory.read']}>
+                  <PrivateLayout>
+                    <InventoryPage scope="bienes" />
+                  </PrivateLayout>
+                </AnyPermissionRoute>
+              </PrivateRoute>
+            }
+          />
+
+          <Route
+            path="/inventario/equipos/history"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <PermissionRoute permission="inventory.read">
+                  <PrivateLayout>
+                    <InventoryMovementsPage />
+                  </PrivateLayout>
+                </PermissionRoute>
+              </PrivateRoute>
+            }
+          />
+
+          {/* Ruta para ver el inventario de los toners */}
+          <Route
+            path="/inventario/toners"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <PermissionRoute permission="toners.read">
+                  <PrivateLayout>
+                    <TonersPage />
+                  </PrivateLayout>
+                </PermissionRoute>
+              </PrivateRoute>
+            }
+          />
+
+          {/* Ruta para ver el historial del inventario de los toners */}
+          <Route
+            path="/inventario/toners/history"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <PermissionRoute permission="toner_movements.read">
+                  <PrivateLayout>
+                    <TonerMovementsPage />
+                  </PrivateLayout>
+                </PermissionRoute>
+              </PrivateRoute>
+            }
+          />
+
+          <Route
+            path="/almacen"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <PermissionRoute permission="warehouse_stock.read">
+                  <PrivateLayout>
+                    <WarehousePage />
+                  </PrivateLayout>
+                </PermissionRoute>
+              </PrivateRoute>
+            }
+          />
+          <Route
+            path="/almacen/historial"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <PermissionRoute permission="warehouse_movements.read">
+                  <PrivateLayout>
+                    <WarehousePage historyOnly />
+                  </PrivateLayout>
+                </PermissionRoute>
+              </PrivateRoute>
+            }
+          />
+
+          <Route
+            path="/perfil"
+            element={
+              <PrivateRoute>
+                <PrivateLayout>
+                  <ProfilePage />
+                </PrivateLayout>
+              </PrivateRoute>
+            }
+          />
+
+          <Route
+            path="/dashboard"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <AnyPermissionRoute
+                  permissions={[
+                    'incidents.read',
+                    'inventory.read',
+                    'toners.read',
+                    'warehouse_stock.read',
+                  ]}
+                >
+                  <PrivateLayout>
+                    <Dashboard />
+                  </PrivateLayout>
+                </AnyPermissionRoute>
+              </PrivateRoute>
+            }
+          />
+
+          <Route
+            path="/actividad"
+            element={
+              <PrivateRoute
+                allowedUserTypes={['admin', 'tecnico', 'consultor', 'trabajador', 'custom']}
+              >
+                <PermissionRoute permission="admin.panel.read">
+                  <PermissionRoute permission="users.read">
+                    <PrivateLayout>
+                      <ActivityLogsPage />
+                    </PrivateLayout>
+                  </PermissionRoute>
+                </PermissionRoute>
+              </PrivateRoute>
+            }
+          />
+
+          <Route
+            path="/admin"
+            element={
+              <AdminRoute>
+                <PrivateLayout>
+                  <AdminPage />
+                </PrivateLayout>
+              </AdminRoute>
+            }
+          >
+            <Route path="devices" element={<DevicesManager />} />
+            <Route path="classification-rules" element={<ClassificationRulesManager />} />
+            <Route path="users" element={<UsersManager />} />
+            <Route path="ubications" element={<UbicationsManager />} />
+            <Route path="models" element={<ModelsManager />} />
+            <Route path="vehicle-catalog" element={<VehicleCatalogManager />} />
+            <Route path="brands" element={<BrandsManager />} />
+            <Route path="departments" element={<DepartmentsManager />} />
+            <Route path="statuses" element={<StatusManager />} />
+            <Route path="toners" element={<TonersManager />} />
+            <Route path="warehouse-items" element={<WarehouseItemsManager />} />
+            <Route path="permissions" element={<PermissionsManager />} />
+            <Route path="roles" element={<RolesManager />} />
+            <Route path="notifications" element={<NotificationRecipientsManager />} />
+            <Route path="transfers" element={<TransferRequestsManager />} />
+            <Route path="creation-requests" element={<CreationRequestsManager />} />
+            <Route
+              index
+              element={
+                <div className="flex items-center justify-center h-[40vh]">
+                  <span className="text-3xl font-bold text-gray-700">Selecciona una opción</span>
+                </div>
+              }
+            />
+          </Route>
+
+          {/* Ruta 404 */}
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+      </Suspense>
       <ToastContainer
         position="top-right"
         autoClose={3000}

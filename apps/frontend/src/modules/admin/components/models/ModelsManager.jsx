@@ -1,12 +1,19 @@
 // ModelsManager.jsx
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import api from '../../../../shared/api/apiClient';
-import Modal from '../../../../shared/components/ui/Modal';
 import Pagination from '../../../../shared/components/ui/Pagination';
 import useAuth from '../../../../shared/hooks/useAuth';
-import normalizeCatalogName from '../../../../shared/utils/normalizeCatalogName';
+import ModelEditorModal from './ModelEditorModal';
 import ModelsTable from './ModelsTable';
+import {
+  filterAndSortModels,
+  findDuplicateModel,
+  findSimilarEditingModels,
+  findSimilarModels,
+} from './modelsManagerModel';
+
+const API_URL = '/api/models';
 
 export default function ModelsManager() {
   const { hasPermission } = useAuth();
@@ -39,49 +46,45 @@ export default function ModelsManager() {
 
   const availableBrands = brands;
 
-  const API_URL = `/api/models`;
-
   // Cargar modelos desde backend
-  const fetchModels = async () => {
+  const fetchModels = useCallback(async () => {
     try {
       const res = await api.get(API_URL);
       setModels(res.data);
     } catch (err) {
       console.error('Error al cargar modelos:', err);
     }
-  };
+  }, []);
 
-  const fetchDevices = async () => {
+  const fetchDevices = useCallback(async () => {
     try {
       const res = await api.get(`/api/devices`);
       setDevices(res.data);
     } catch (err) {
       console.error(err);
     }
-  };
+  }, []);
 
-  const fetchBrands = async () => {
+  const fetchBrands = useCallback(async () => {
     try {
       const res = await api.get(`/api/brands`);
       setBrands(res.data);
     } catch (err) {
       console.error(err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchModels();
     fetchBrands();
     fetchDevices();
-  }, []);
+  }, [fetchModels, fetchBrands, fetchDevices]);
 
   //  Agregar nuevo modelo
   const addModel = async () => {
     if (!newModel.trim() || !selectedBrand || (catalogType === 'TECHNOLOGY' && !selectedDevice))
       return;
-    const duplicate = duplicateModels.find(
-      (model) => normalizeCatalogName(model.name) === normalizeCatalogName(newModel)
-    );
+    const duplicate = duplicateModel;
     if (duplicate) {
       setSuccessMessage('');
       setErrorMessage(`Ya existe un modelo equivalente: ${duplicate.name}`);
@@ -133,9 +136,7 @@ export default function ModelsManager() {
   const saveModel = async (id) => {
     if (!editingName.trim() || !editingBrand || (catalogType === 'TECHNOLOGY' && !editingDevice))
       return;
-    const duplicate = similarEditingModels.find(
-      (model) => normalizeCatalogName(model.name) === normalizeCatalogName(editingName)
-    );
+    const duplicate = duplicateModel;
     if (duplicate) {
       setSuccessMessage('');
       setErrorMessage(`Ya existe un modelo equivalente: ${duplicate.name}`);
@@ -187,79 +188,39 @@ export default function ModelsManager() {
     setCurrentPage(1);
   }, [search, catalogType]);
 
-  //  Filtrado
-  const filteredModels = models.filter((m) => {
-    // Intentar diferentes nombres de campo para la marca
-    const brandId = m.id_brand;
-    const deviceId = m.id_device;
-
-    const brandName = brands.find((b) => b.id === brandId)?.name || '';
-    const deviceName = devices.find((d) => d.id === deviceId)?.name || '';
-
-    const term = normalizeCatalogName(search);
-    return (
-      (normalizeCatalogName(m.name).includes(term) ||
-        normalizeCatalogName(brandName).includes(term) ||
-        normalizeCatalogName(deviceName).includes(term)) &&
-      (catalogType === 'TECHNOLOGY' ? deviceId != null : deviceId == null)
-    );
-  });
-
-  const sortedModels = [...filteredModels].sort((a, b) => a.name.localeCompare(b.name));
+  const sortedModels = filterAndSortModels(models, brands, devices, search, catalogType);
 
   const totalPages = Math.ceil(sortedModels.length / itemsPerPage);
   const startIndex = (currentPage - 1) * itemsPerPage;
   const endIndex = startIndex + itemsPerPage;
   const paginatedModels = sortedModels.slice(startIndex, endIndex);
-  const normalizedNewModel = normalizeCatalogName(newModel);
-  const duplicateModels = normalizedNewModel
-    ? models.filter(
-        (model) =>
-          Number(model.id_brand) === Number(selectedBrand) &&
-          (catalogType === 'VEHICLE'
-            ? model.id_device == null
-            : Number(model.id_device) === Number(selectedDevice)) &&
-          normalizeCatalogName(model.name) === normalizedNewModel
-      )
-    : [];
-  const similarModels = normalizedNewModel
-    ? models
-        .filter((model) => normalizeCatalogName(model.name).includes(normalizedNewModel))
-        .sort((a, b) => {
-          const aMatchesSelection =
-            Number(a.id_brand) === Number(selectedBrand) &&
-            (catalogType === 'VEHICLE'
-              ? a.id_device == null
-              : Number(a.id_device) === Number(selectedDevice));
-          const bMatchesSelection =
-            Number(b.id_brand) === Number(selectedBrand) &&
-            (catalogType === 'VEHICLE'
-              ? b.id_device == null
-              : Number(b.id_device) === Number(selectedDevice));
-          return (
-            Number(bMatchesSelection) - Number(aMatchesSelection) || a.name.localeCompare(b.name)
-          );
-        })
-    : [];
-  const similarEditingModels = editingName.trim()
-    ? models.filter(
-        (model) =>
-          Number(model.id) !== Number(editingId) &&
-          Number(model.id_brand) === Number(editingBrand) &&
-          (catalogType === 'VEHICLE'
-            ? model.id_device == null
-            : Number(model.id_device) === Number(editingDevice)) &&
-          normalizeCatalogName(model.name).includes(normalizeCatalogName(editingName))
-      )
-    : [];
-
-  const duplicateNewModel = duplicateModels[0] || null;
-
-  const duplicateEditingModel = similarEditingModels.find(
-    (model) => normalizeCatalogName(model.name) === normalizeCatalogName(editingName)
+  const similarModels = findSimilarModels(models, newModel, selectedBrand, selectedDevice, catalogType);
+  const similarEditingModels = findSimilarEditingModels(
+    models,
+    editingName,
+    editingId,
+    editingBrand,
+    editingDevice,
+    catalogType
   );
+  const duplicateModel = editingId
+    ? findDuplicateModel(models, editingName, editingBrand, editingDevice, catalogType, editingId)
+    : findDuplicateModel(models, newModel, selectedBrand, selectedDevice, catalogType);
 
-  const duplicateModel = editingId ? duplicateEditingModel : duplicateNewModel;
+  const closeModal = () => {
+    if (!saving) {
+      setModalOpen(false);
+      setEditingId(null);
+      setErrorMessage('');
+    }
+  };
+  const submitModelForm = (event) => {
+    event.preventDefault();
+    if (!saving) {
+      if (editingId) saveModel(editingId);
+      else addModel();
+    }
+  };
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -337,175 +298,36 @@ export default function ModelsManager() {
         totalPages={totalPages}
         onPageChange={(page) => setCurrentPage(page)}
       />
-      <Modal
+      <ModelEditorModal
         open={modalOpen}
-        onClose={() => {
-          if (!saving) {
-            setModalOpen(false);
-            setEditingId(null);
-            setErrorMessage('');
-          }
+        onClose={closeModal}
+        onSubmit={submitModelForm}
+        catalog={{ catalogType, canCreateModel, brands: availableBrands, devices }}
+        form={{
+          editingId,
+          newModel,
+          selectedBrand,
+          selectedDevice,
+          editingName,
+          editingBrand,
+          editingDevice,
+          duplicateModel,
+          similarModels,
+          similarEditingModels,
         }}
-        title={
-          editingId
-            ? 'Editar modelo'
-            : canCreateModel
-              ? 'Agregar modelo'
-              : 'Solicitar creación de modelo'
-        }
-        size="lg"
-        constrainToViewport
-      >
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!saving) {
-              if (editingId) saveModel(editingId);
-              else addModel();
-            }
-          }}
-          className="space-y-4"
-        >
-          <p className="text-sm text-slate-500">
-            {catalogType === 'VEHICLE'
-              ? 'Completa los datos del modelo de vehículo.'
-              : 'Selecciona el activo no vehicular y la marca antes de escribir el modelo.'}
-          </p>
-          {errorMessage && (
-            <p
-              role="alert"
-              className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
-            >
-              {errorMessage}
-            </p>
-          )}
-          {catalogType === 'TECHNOLOGY' && (
-            <label className="block text-sm font-semibold text-slate-700">
-              Activo no vehicular
-              <select
-                required
-                value={editingId ? editingDevice : selectedDevice}
-                onChange={(event) => {
-                  if (editingId) setEditingDevice(event.target.value);
-                  else {
-                    setSelectedDevice(event.target.value);
-                    setSelectedBrand('');
-                  }
-                }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal"
-              >
-                <option value="">Seleccione un dispositivo</option>
-                {devices.map((device) => (
-                  <option key={device.id} value={device.id}>
-                    {device.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <label className="block text-sm font-semibold text-slate-700">
-            Marca
-            <select
-              required
-              value={editingId ? editingBrand : selectedBrand}
-              disabled={!editingId && catalogType === 'TECHNOLOGY' && !selectedDevice}
-              onChange={(event) =>
-                editingId
-                  ? setEditingBrand(event.target.value)
-                  : setSelectedBrand(event.target.value)
-              }
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal disabled:bg-slate-100"
-            >
-              <option value="">Seleccione una marca</option>
-              {[
-                ...new Map(
-                  availableBrands.map((brand) => [normalizeCatalogName(brand.name), brand])
-                ).values(),
-              ].map((brand) => (
-                <option key={brand.id} value={brand.id}>
-                  {brand.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-sm font-semibold text-slate-700">
-            Nombre del modelo
-            <input
-              autoFocus
-              required
-              value={editingId ? editingName : newModel}
-              onChange={(event) =>
-                editingId ? setEditingName(event.target.value) : setNewModel(event.target.value)
-              }
-              placeholder="Ej. TASKalfa 3253ci"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 font-normal"
-            />
-            {duplicateModel && (
-              <p
-                role="alert"
-                className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-700"
-              >
-                El modelo "{duplicateModel.name}" ya existe para esta combinación de dispositivo y
-                marca. No puedes registrarlo nuevamente.
-              </p>
-            )}
-          </label>
-          {(editingId ? similarEditingModels : similarModels).length > 0 && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-              <p className="font-semibold">Modelos similares existentes</p>
-              <ul className="mt-1 space-y-1">
-                {(editingId ? similarEditingModels : similarModels).slice(0, 8).map((model) => (
-                  <li key={model.id}>
-                    {model.name}{' '}
-                    <span className="text-amber-800/75">
-                      {[
-                        brands.find((brand) => Number(brand.id) === Number(model.id_brand))?.name,
-                        devices.find((device) => Number(device.id) === Number(model.id_device))
-                          ?.name || (model.id_device == null ? 'Vehículos' : ''),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => {
-                setModalOpen(false);
-                setEditingId(null);
-                setErrorMessage('');
-              }}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={
-                saving ||
-                Boolean(duplicateModel) ||
-                !(editingId ? editingName : newModel).trim() ||
-                !(editingId ? editingBrand : selectedBrand) ||
-                (catalogType === 'TECHNOLOGY' && !(editingId ? editingDevice : selectedDevice))
-              }
-              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              {saving
-                ? 'Guardando...'
-                : editingId
-                  ? 'Guardar cambios'
-                  : canCreateModel
-                    ? 'Agregar modelo'
-                    : 'Enviar solicitud'}
-            </button>
-          </div>
-        </form>
-      </Modal>
+        actions={{
+          onNewModelChange: setNewModel,
+          onSelectedBrandChange: setSelectedBrand,
+          onSelectedDeviceChange: (value) => {
+            setSelectedDevice(value);
+            setSelectedBrand('');
+          },
+          onEditingNameChange: setEditingName,
+          onEditingBrandChange: setEditingBrand,
+          onEditingDeviceChange: setEditingDevice,
+        }}
+        status={{ saving, errorMessage }}
+      />
     </div>
   );
 }

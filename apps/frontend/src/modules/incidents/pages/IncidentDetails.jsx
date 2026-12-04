@@ -5,12 +5,14 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { onIncidentUpdated } from '../../../services/socket/incidentsSocket';
 import { connectSocket, disconnectSocket } from '../../../services/socket/socketClient';
 import api from '../../../shared/api/apiClient';
+import useAuth from '../../../shared/hooks/useAuth';
 import { formatDateToDDMMYYYY } from '../../../shared/utils/formatDate';
 
 function IncidentDetails() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { isAuthenticated } = useAuth();
   const token = searchParams.get('token');
   const [incident, setIncident] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -24,8 +26,8 @@ function IncidentDetails() {
   };
 
   useEffect(() => {
-    const privateSocketToken = id ? localStorage.getItem('token') : null;
-    if (privateSocketToken) connectSocket(privateSocketToken);
+    const canUsePrivateSocket = Boolean(id && isAuthenticated);
+    if (canUsePrivateSocket) connectSocket();
 
     const fetchData = async () => {
       try {
@@ -52,7 +54,7 @@ function IncidentDetails() {
 
     void fetchData();
 
-    const offUpdated = privateSocketToken
+    const offUpdated = canUsePrivateSocket
       ? onIncidentUpdated((updatedIncident) => {
           if (Number(updatedIncident.id_incident) === Number(id)) {
             setIncident(updatedIncident);
@@ -62,9 +64,9 @@ function IncidentDetails() {
 
     return () => {
       offUpdated?.();
-      if (privateSocketToken) disconnectSocket();
+      if (canUsePrivateSocket) disconnectSocket();
     };
-  }, [id, token]);
+  }, [id, token, isAuthenticated]);
 
   if (loading) {
     return (
@@ -130,10 +132,8 @@ function IncidentDetails() {
           </p>
 
           <p>
-            <p>
-              <span className={thClass}>Fecha de creación:</span>{' '}
-              {formatDateToDDMMYYYY(incident.creation_date)}{' '}
-            </p>
+            <span className={thClass}>Fecha de creación:</span>{' '}
+            {formatDateToDDMMYYYY(incident.creation_date)}
           </p>
 
           <p className={statusInfo[incident.id_status]?.color || 'text-gray-400'}>

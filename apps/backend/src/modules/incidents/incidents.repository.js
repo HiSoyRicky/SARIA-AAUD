@@ -80,20 +80,16 @@ function missingOptionalIncidentColumn(error) {
 export async function queryIncidentsWithAssignmentFallback(query, queryRunner) {
   let compatibleQuery = query;
 
-  try {
-    for (let attempts = 0; attempts <= OPTIONAL_INCIDENT_COLUMNS.length; attempts += 1) {
-      try {
-        return await queryRunner(compatibleQuery);
-      } catch (error) {
-        const missingColumn = missingOptionalIncidentColumn(error);
-        if (!missingColumn) throw error;
+  for (let attempts = 0; attempts <= OPTIONAL_INCIDENT_COLUMNS.length; attempts += 1) {
+    try {
+      return await queryRunner(compatibleQuery);
+    } catch (error) {
+      const missingColumn = missingOptionalIncidentColumn(error);
+      if (!missingColumn) throw error;
 
-        compatibleQuery = { ...compatibleQuery, select: { ...compatibleQuery.select } };
-        missingColumn.fields.forEach((field) => delete compatibleQuery.select[field]);
-      }
+      compatibleQuery = { ...compatibleQuery, select: { ...compatibleQuery.select } };
+      missingColumn.fields.forEach((field) => delete compatibleQuery.select[field]);
     }
-  } catch (error) {
-    throw error;
   }
 
   throw new Error('No se pudo consultar el historial compatible de incidencias');
@@ -173,22 +169,40 @@ export const findDepartmentById = async (id) => {
 export const findPrinterModelsWithTonersByLocationDepartment = async ({
   id_ubication,
   id_department,
+  db = prisma,
 }) => {
-  return prisma.models.findMany({
+  return db.models.findMany({
     where: {
       devices: {
         name: 'Impresora',
       },
-      inventory_devices: {
-        some: {
-          inventory: {
-            is: {
-              id_ubication: Number(id_ubication),
-              id_department: Number(id_department),
+      OR: [
+        {
+          inventory_devices: {
+            some: {
+              inventory: {
+                is: {
+                  id_ubication: Number(id_ubication),
+                  id_department: Number(id_department),
+                },
+              },
             },
           },
         },
-      },
+        {
+          inventoryItemDevices: {
+            some: {
+              device: { name: 'Impresora' },
+              item: {
+                is: {
+                  id_ubication: Number(id_ubication),
+                  id_department: Number(id_department),
+                },
+              },
+            },
+          },
+        },
+      ],
     },
     select: {
       id: true,

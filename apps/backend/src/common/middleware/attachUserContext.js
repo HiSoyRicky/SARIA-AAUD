@@ -1,6 +1,7 @@
 // attachUserContext.js
 
 import { activityContext, prisma } from '../../config/prisma.js';
+import { logger } from '../logger.js';
 
 const attachUserContext = async (req, res, next) => {
   try {
@@ -34,7 +35,10 @@ const attachUserContext = async (req, res, next) => {
 
     activityContext.run(store, () => next());
   } catch (e) {
-    console.error('attachUserContext error:', e);
+    logger.error(
+      { errorName: e?.name || 'Error', errorCode: e?.code || null },
+      'No se pudo cargar el contexto del usuario'
+    );
     return res.status(500).json({ message: 'Error cargando contexto de usuario' });
   }
 };

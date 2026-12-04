@@ -1,10 +1,24 @@
-// LoginPage.jsx
-
-import LogoGobNal from '@/assets/images/LogoSistema.png';
-import { Eye, EyeOff } from 'lucide-react';
+import LogoGobNal from '@/assets/images/LogoSARIA.webp';
+import {
+  AlertCircle,
+  Eye,
+  EyeOff,
+  Headset,
+  LoaderCircle,
+  LockKeyhole,
+  LogIn,
+  ShieldCheck,
+  UserRound,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import useAuth from '../../../shared/hooks/useAuth';
+
+const APP_NAME = 'SARIA';
+
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : null;
+
+const CURRENT_YEAR = new Date().getFullYear();
 
 function LoginPage() {
   const [username, setUsername] = useState('');
@@ -12,220 +26,392 @@ function LoginPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [loginMode, setLoginMode] = useState('guest');
-  const { login, isAuthenticated, mustChangePassword, setAuthData } = useAuth();
-  const [searchParams, setSearchParams] = useSearchParams();
   const [retryAfter, setRetryAfter] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
+
+  const { login, isAuthenticated, mustChangePassword } = useAuth();
+
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  // En useEffect al cargar LoginPage
+  const isLoginMode = loginMode === 'login';
+  const isBlocked = isLoginMode && retryAfter > 0;
+
+  // Recuperar y actualizar el bloqueo de autenticación.
   useEffect(() => {
-    const blockedUntil = localStorage.getItem('loginBlockedUntil');
-    if (blockedUntil) {
-      const remaining = Math.ceil((blockedUntil - Date.now()) / 1000);
-      if (remaining > 0) setRetryAfter(remaining);
-      else localStorage.removeItem('loginBlockedUntil');
-    }
+    const updateRetryAfter = () => {
+      const blockedUntil = Number(localStorage.getItem('loginBlockedUntil') || 0);
+
+      const remaining = Math.max(0, Math.ceil((blockedUntil - Date.now()) / 1000));
+
+      setRetryAfter(remaining);
+
+      if (remaining === 0) {
+        localStorage.removeItem('loginBlockedUntil');
+      }
+    };
+
+    updateRetryAfter();
+
+    const timer = setInterval(updateRetryAfter, 1000);
+
+    return () => clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    if (retryAfter > 0) {
-      const timer = setInterval(() => {
-        setRetryAfter((prev) => (prev > 1 ? prev - 1 : 0));
-      }, 1000);
-      return () => clearInterval(timer);
-    }
-    // Guardar en localStorage el tiempo hasta el que está bloqueado el login
-    localStorage.setItem('loginBlockedUntil', Date.now() + retryAfter * 1000);
-  }, [retryAfter]);
-
+  // Gestionar sesiones expiradas.
   const sessionExpired = searchParams.get('expired') === 'true';
 
   useEffect(() => {
     if (sessionExpired) {
+      setLoginMode('login');
       setError('Tu sesión expiró por inactividad. Inicia sesión nuevamente para continuar.');
 
-      setSearchParams({}, { replace: true });
+      setSearchParams(
+        (previous) => {
+          const params = new URLSearchParams(previous);
+          params.delete('expired');
+          return params;
+        },
+        { replace: true }
+      );
     }
   }, [sessionExpired, setSearchParams]);
 
+  // Cambiar modalidad de acceso.
+  const handleModeChange = (mode) => {
+    if (loading || mode === loginMode) return;
+
+    setLoginMode(mode);
+    setError('');
+    setUsername('');
+    setPassword('');
+    setShowPassword(false);
+  };
+
+  // Gestionar autenticación o acceso público.
   const handleSubmit = async (e) => {
     e.preventDefault();
+
+    if (loading) return;
+
+    if (!isLoginMode) {
+      navigate('/crear-incidencia');
+      return;
+    }
+
     if (retryAfter > 0) return;
 
     setError('');
     setLoading(true);
 
-    if (loginMode === 'login') {
-      try {
-        await login(username, password);
-      } catch (err) {
-        console.error('Error de inicio de sesión:', err);
+    try {
+      await login(username, password);
 
-        // Si es un Error normal
-        if (err.message) {
-          setRetryAfter(err.retryAfter);
-          setError(err.message);
-        }
-        // Si es un error de Axios con data
-        else if (err.response?.data?.error) {
-          setError(err.response.data.error);
-          const wait = err.response.data.retryAfter || 0;
-          if (wait > 0) setRetryAfter(wait);
-        } else {
-          setError('Error al iniciar sesión. Verifica tus credenciales.');
-        }
-      } finally {
-        setLoading(false);
+      localStorage.removeItem('loginBlockedUntil');
+      setRetryAfter(0);
+    } catch (err) {
+      const responseData = err.response?.data;
+
+      const wait = Math.max(
+        0,
+        Math.ceil(Number(err.retryAfter ?? responseData?.retryAfter ?? 0) || 0)
+      );
+
+      if (wait > 0) {
+        localStorage.setItem('loginBlockedUntil', String(Date.now() + wait * 1000));
+
+        setRetryAfter(wait);
       }
-    } else {
-      // Invitado: acceso público para reportar una incidencia.
-      // No se autentica ni se crea una sesión.
+
+      setError(
+        responseData?.error || err.message || 'Error al iniciar sesión. Verifica tus credenciales.'
+      );
+    } finally {
       setLoading(false);
-      navigate('/crear-incidencia');
     }
+  };
+
+  const formatRetryTime = () => {
+    const minutes = Math.floor(retryAfter / 60);
+    const seconds = String(retryAfter % 60).padStart(2, '0');
+
+    return `${minutes}:${seconds}`;
   };
 
   if (isAuthenticated) {
     return <Navigate to={mustChangePassword ? '/cambiar-contraseña' : '/dashboard'} replace />;
   }
 
-  const getSubmitButtonText = () => {
-    if (loading) {
-      return 'Cargando...';
-    }
-
-    if (retryAfter > 0) {
-      return `Espera ${retryAfter}s`;
-    }
-
-    if (loginMode === 'login') {
-      return 'Iniciar Sesión';
-    }
-
-    return 'Acceder y Reportar';
-  };
-
   return (
-    <div className="flex items-center justify-center min-h-screen p-4 bg-gradient-to-br from-gray-900 to-blue-600">
-      <div className="w-full max-w-md p-5 sm:p-8 bg-white shadow-2xl rounded-xl">
-        <h2 className="text-3xl sm:text-5xl font-bold text-center text-gray-900">Bienvenido</h2>
+    <main className="relative flex min-h-screen flex-col overflow-hidden bg-gradient-to-br from-slate-950 via-blue-950 to-blue-900">
+      {/* Elementos decorativos del fondo */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div className="absolute -right-40 -top-40 h-96 w-96 rounded-full bg-blue-500/10 blur-3xl" />
 
-        {/* Logo debajo del título */}
-        <img src={LogoGobNal} alt="Logo" className="object-contain w-full max-w-xs h-auto mx-auto" />
+        <div className="absolute -bottom-40 -left-40 h-96 w-96 rounded-full bg-blue-400/10 blur-3xl" />
 
-        <form onSubmit={handleSubmit} className="w-full space-y-6">
-          {/* Si estamos en login mode, mostrar el formulario */}
-          {loginMode === 'login' && (
+        <div
+          className="absolute inset-0 opacity-[0.025]"
+          style={{
+            backgroundImage:
+              'linear-gradient(#ffffff 1px, transparent 1px), linear-gradient(90deg, #ffffff 1px, transparent 1px)',
+            backgroundSize: '48px 48px',
+          }}
+        />
+      </div>
+
+      {/* Contenido principal */}
+      <section className="relative z-10 flex flex-1 items-center justify-center px-4 py-4 sm:py-8 [@media(max-height:800px)]:py-3">
+        <div className="w-full max-w-md overflow-hidden rounded-2xl border border-white/20 bg-white shadow-2xl shadow-black/20">
+          {/* Identidad institucional */}
+          <div className="px-6 py-4 sm:pb-6 sm:pt-8 [@media(max-height:800px)]:py-3">
+            <img
+              src={LogoGobNal}
+              alt="Autoridad de Aseo Urbano y Domiciliario"
+              className="mx-auto h-36 w-auto max-w-full object-contain"
+            />
+          </div>
+
+          <div className="px-6 sm:px-8">
+            <div className="border-t border-slate-100" />
+          </div>
+
+          {/* Selector de modalidad */}
+          <div className="px-6 pt-4 sm:pt-6 [@media(max-height:800px)]:pt-3">
+            <div
+              role="group"
+              aria-label="Modalidad de acceso"
+              className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1"
+            >
+              <button
+                type="button"
+                disabled={loading}
+                aria-pressed={!isLoginMode}
+                onClick={() => handleModeChange('guest')}
+                className={`flex items-center justify-center gap-2 rounded-lg px-2 py-3 text-xs font-semibold transition-all sm:text-sm ${
+                  !isLoginMode
+                    ? 'bg-white text-blue-700 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Headset size={17} />
+                Reportar incidencia
+              </button>
+
+              <button
+                type="button"
+                disabled={loading}
+                aria-pressed={isLoginMode}
+                onClick={() => handleModeChange('login')}
+                className={`flex items-center justify-center gap-2 rounded-lg px-2 py-3 text-xs font-semibold transition-all sm:text-sm ${
+                  isLoginMode
+                    ? 'bg-white text-blue-700 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <LogIn size={17} />
+                Iniciar sesión
+              </button>
+            </div>
+          </div>
+
+          {/* Formulario principal */}
+          <form onSubmit={handleSubmit} className="space-y-4 px-6 pb-7 pt-6 sm:px-8">
+            {isLoginMode ? (
+              <>
+                {/* Acceso autenticado */}
+                <div>
+                  <h2 className="text-xl font-bold text-slate-900">Bienvenido de nuevo</h2>
+
+                  <p className="mt-1 text-sm text-slate-500">
+                    Ingresa tus credenciales para acceder al sistema.
+                  </p>
+                </div>
+
+                {/* Usuario */}
+                <div>
+                  <label
+                    htmlFor="username"
+                    className="mb-2 block text-sm font-medium text-slate-700"
+                  >
+                    Usuario
+                  </label>
+
+                  <div className="relative">
+                    <UserRound
+                      size={18}
+                      aria-hidden="true"
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+
+                    <input
+                      type="text"
+                      id="username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="Ingresa tu usuario"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      disabled={loading || isBlocked}
+                      required
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 py-3 pl-11 pr-4 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-500/10 disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+
+                {/* Contraseña */}
+                <div>
+                  <label
+                    htmlFor="password"
+                    className="mb-2 block text-sm font-medium text-slate-700"
+                  >
+                    Contraseña
+                  </label>
+
+                  <div className="relative">
+                    <LockKeyhole
+                      size={18}
+                      aria-hidden="true"
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      id="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Ingresa tu contraseña"
+                      autoComplete="current-password"
+                      disabled={loading || isBlocked}
+                      required
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 py-3 pl-11 pr-12 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-500/10 disabled:opacity-60"
+                    />
+
+                    <button
+                      type="button"
+                      aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                      aria-pressed={showPassword}
+                      onClick={() => setShowPassword((visible) => !visible)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700"
+                    >
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Acceso público */}
+                <div>
+                  <h2 className="text-xl font-bold text-slate-900">¿Necesitas asistencia?</h2>
+
+                  <p className="mt-2 text-sm leading-relaxed text-slate-500">
+                    Reporta una incidencia y recibe atención del equipo de soporte técnico.
+                  </p>
+                </div>
+
+                {/* Información de soporte */}
+                <div className="flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50/70 p-4">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-blue-700">
+                    <Headset size={23} />
+                  </div>
+
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-800">Mesa de ayuda</h3>
+
+                    <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                      No necesitas una cuenta para reportar una incidencia.
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Mensajes de error */}
+            {isLoginMode && error && (
+              <div
+                role="alert"
+                className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+              >
+                <AlertCircle size={19} className="mt-0.5 shrink-0" />
+
+                <p className="leading-relaxed">{error}</p>
+              </div>
+            )}
+
+            {/* Bloqueo temporal */}
+            {isBlocked && (
+              <div
+                role="status"
+                className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"
+              >
+                <LockKeyhole size={18} className="mt-0.5 shrink-0" />
+
+                <div>
+                  <p className="font-semibold">Acceso temporalmente bloqueado</p>
+
+                  <p className="mt-1 text-xs">Vuelve a intentarlo en {formatRetryTime()}.</p>
+                </div>
+              </div>
+            )}
+
+            {/* Botón principal */}
+            <button
+              type="submit"
+              disabled={loading || isBlocked}
+              className="group flex w-full items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-3.5 text-sm font-semibold text-white shadow-sm transition-all hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-500/30 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-400 disabled:shadow-none"
+            >
+              {loading ? (
+                <>
+                  <LoaderCircle size={19} className="animate-spin" />
+                  Iniciando sesión...
+                </>
+              ) : isBlocked ? (
+                <>
+                  <LockKeyhole size={18} />
+                  Espera {formatRetryTime()}
+                </>
+              ) : (
+                <>
+                  {isLoginMode ? <LogIn size={18} /> : <Headset size={18} />}
+
+                  {isLoginMode ? 'Iniciar sesión' : 'Reportar incidencia'}
+                </>
+              )}
+            </button>
+          </form>
+
+          {/* Footer de la tarjeta */}
+          <div className="flex items-center justify-center gap-2 border-t border-slate-100 bg-slate-50 px-4 py-4">
+            <ShieldCheck size={15} className="text-slate-400" />
+
+            <span className="text-xs text-slate-500">Plataforma de gestión institucional</span>
+          </div>
+        </div>
+      </section>
+
+      {/* Footer general */}
+      <footer className="relative z-10 px-4 pb-6 pt-4 text-center">
+        <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-blue-100/80">
+          <span>
+            © {CURRENT_YEAR} {APP_NAME} - AAUD
+          </span>
+
+          {APP_VERSION && (
             <>
-              <div>
-                <label htmlFor="username" className="block mb-1 text-sm font-medium text-gray-700">
-                  Usuario
-                </label>
-                <input
-                  type="text"
-                  id="username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="w-full px-4 py-2 border rounded"
-                  placeholder="Ingresa tu usuario"
-                  autoComplete="username"
-                  required
-                />
-              </div>
+              <span className="text-blue-300/50">-</span>
 
-              <div className="relative">
-                <label htmlFor="password" className="block mb-1 text-sm font-medium text-gray-700">Contraseña</label>
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  id="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full px-4 py-2 pr-12 border rounded"
-                  placeholder="Ingresa tu contraseña"
-                  required
-                  autoComplete="current-password"
-                />
-
-                <button
-                  type="button"
-                  className="absolute right-3 bottom-2 p-1 text-gray-500 hover:text-gray-700"
-                  aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                  aria-pressed={showPassword}
-                  onClick={() => setShowPassword((visible) => !visible)}
-                >
-                  {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
-                </button>
-              </div>
+              <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-blue-200">
+                v{APP_VERSION}
+              </span>
             </>
           )}
-
-          {/* Mostrar mensaje de sesión expirada */}
-          {sessionExpired ? (
-            <div className="relative px-4 py-3 text-sm text-blue-700 bg-blue-100 border border-blue-300 rounded">
-              <strong className="font-bold">Sesión expirada:</strong>
-              <span className="block ml-1 sm:inline">
-                Tu sesión expiró por inactividad. Inicia sesión nuevamente para continuar.
-              </span>
-            </div>
-          ) : (
-            error && (
-              <div className="relative px-4 py-3 text-sm text-red-700 bg-red-100 border border-red-400 rounded">
-                <strong className="font-bold">Error:</strong>
-                <span className="block ml-1 sm:inline">{error}</span>
-
-                {retryAfter > 0 && (
-                  <div className="mt-2 text-xs text-gray-600">
-                    Vuelve a intentarlo en {Math.floor(retryAfter / 60)}:
-                    {String(retryAfter % 60).padStart(2, '0')} segundos
-                  </div>
-                )}
-              </div>
-            )
-          )}
-
-          {/* Botón de envío */}
-          <button
-            type="submit"
-            disabled={loading || retryAfter > 0}
-            className="w-full px-4 py-3 font-semibold text-white bg-indigo-600 rounded hover:bg-indigo-700"
-          >
-            {getSubmitButtonText()}
-          </button>
-        </form>
-
-        {/* Botón inferior para cambiar entre modos */}
-        <div className="mt-6 text-center">
-          {loginMode === 'guest' ? (
-            <button
-              type="button"
-              className="font-medium text-blue-600 hover:underline"
-              onClick={() => {
-                setLoginMode('login');
-                setError('');
-                setUsername('');
-                setPassword('');
-              }}
-            >
-              ¿Ya tienes cuenta? Inicia sesión
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="font-medium text-blue-600 hover:underline"
-              onClick={() => {
-                setLoginMode('guest');
-                setError('');
-                setUsername('');
-                setPassword('');
-              }}
-            >
-              Menú de invitado
-            </button>
-          )}
         </div>
-      </div>
-    </div>
+
+        <p className="mt-2 text-xs text-blue-200/50">Unidad de Informática</p>
+      </footer>
+    </main>
   );
 }
 

@@ -1,8 +1,5 @@
 /* global.css */
 
-/* Importa la fuente antes de usarla */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap');
-
 /* Directivas de Tailwind */
 @tailwind base;
 @tailwind components;
@@ -37,4 +34,27 @@ body {
 
 .animate-fade-slide {
     animation: fade-slide 0.25s ease-out;
+}
+
+.admin-panel-content table {
+    width: 100%;
+    border: 1px solid #e2e8f0;
+    border-collapse: separate;
+    border-spacing: 0;
+    border-radius: 0.625rem;
+    overflow: hidden;
+    background: #fff;
+}
+
+.admin-panel-content thead th {
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.admin-panel-content th + th,
+.admin-panel-content td + td {
+    border-left: 1px solid #e2e8f0;
+}
+
+.admin-panel-content tbody tr + tr > td {
+    border-top: 1px solid #e2e8f0;
 }

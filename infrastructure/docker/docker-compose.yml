@@ -6,6 +6,8 @@ services:
     container_name: aaud-backend
     env_file:
       - ../../.env
+    environment:
+      HOST: 0.0.0.0
     restart: unless-stopped
     ports:
       - "127.0.0.1:3000:3000"  # Solo accesible desde el host, no expuesto al mundo
@@ -23,7 +25,7 @@ services:
       - backend
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8080:80"   # Solo accesible desde el host
+      - "127.0.0.1:8080:8080" # Nginx sin privilegios; solo accesible desde el host
     networks:
       - aaud-net
 

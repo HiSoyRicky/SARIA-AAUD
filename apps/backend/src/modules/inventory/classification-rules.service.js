@@ -164,6 +164,36 @@ function mapRule(rule) {
   };
 }
 
+function buildClassificationSyncTargets(rules) {
+  const deviceIds = new Set();
+  const ruleIds = new Set();
+  const genericScopes = new Map();
+
+  for (const rule of rules) {
+    if (rule.device_id !== null) {
+      deviceIds.add(rule.device_id);
+      continue;
+    }
+
+    ruleIds.add(rule.id);
+    const scope = {
+      assetTypeId: rule.asset_type_id,
+      extensionId: rule.extension_id,
+      administrativeAreaId: rule.administrative_area_id,
+    };
+    genericScopes.set(
+      `${scope.assetTypeId}:${scope.extensionId ?? 'null'}:${scope.administrativeAreaId ?? 'null'}`,
+      scope
+    );
+  }
+
+  return {
+    deviceIds: [...deviceIds],
+    ruleIds: [...ruleIds],
+    genericScopes: [...genericScopes.values()],
+  };
+}
+
 export const list = async (query = {}) => {
   const page = Math.max(Number(query.page) || 1, 1);
   const take = Math.min(Number(query.limit) || 25, 200);
@@ -208,7 +238,7 @@ export const create = async (payload, currentUser) => {
         const rule = await repository.create(data, tx);
         await syncInventoryClassification({
           db: tx,
-          deviceIds: [data.device_id],
+          ...buildClassificationSyncTargets([rule]),
           userId: currentUser?.id,
         });
         return rule;
@@ -243,7 +273,7 @@ export const update = async (id, payload, currentUser) => {
         const updated = await repository.update(ruleId, data, tx);
         await syncInventoryClassification({
           db: tx,
-          deviceIds: [current.device_id, data.device_id],
+          ...buildClassificationSyncTargets([current, updated]),
           userId: currentUser?.id,
         });
         if (current.active !== data.active) {
@@ -294,7 +324,7 @@ export const setActive = async (id, active, currentUser) => {
       const updated = await repository.update(ruleId, { active }, tx);
       await syncInventoryClassification({
         db: tx,
-        deviceIds: [current.device_id],
+        ...buildClassificationSyncTargets([current, updated]),
         userId: currentUser?.id,
       });
       await tx.activity_logs.create({

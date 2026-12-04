@@ -6,10 +6,10 @@ import { runWithActivityLoggingSuppressed } from '../../common/services/activity
 import { mapInventoryItem } from '../inventory/inventory.dto.js';
 import { includeRelations } from '../inventory/inventory.repository.js';
 import { writeInventoryAuditEvent } from '../inventory/services/inventory-audit.service.js';
+import { TECHNOLOGY_SCOPE_WHERE } from '../inventory/constants/inventory.constants.js';
 import {
   assertInventoryItemInScope,
   resolveInventoryScope,
-  TECHNOLOGY_SCOPE_WHERE,
 } from '../inventory/services/inventory-scope.service.js';
 
 const userSummarySelect = { select: { id: true, nombre_completo: true, username: true } };
@@ -36,14 +36,14 @@ function normalizeStatus(status) {
   return value || null;
 }
 
-function shouldClearAssignedUser(snapshot) {
-  const departmentName = String(snapshot?.department_destino_name || '')
+function shouldClearAssignedUser(departmentName) {
+  const normalizedName = String(departmentName || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
     .trim();
 
-  return departmentName.includes('INFORMATICA');
+  return normalizedName.includes('INFORMATICA');
 }
 
 function resolveSnapshotAdministrativeArea(snapshot, currentAreaId) {
@@ -52,7 +52,7 @@ function resolveSnapshotAdministrativeArea(snapshot, currentAreaId) {
   }
 
   const value = snapshot.administrative_area_destino_id;
-  if (value === null || value === '') return null;
+  if (value === null || value === '') return currentAreaId;
 
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed <= 0) {
@@ -62,6 +62,131 @@ function resolveSnapshotAdministrativeArea(snapshot, currentAreaId) {
   return parsed;
 }
 
+function resolveSnapshotId(snapshot, key, currentId, fieldName) {
+  const value = snapshot?.[key];
+  return parseId(value === undefined || value === null || value === '' ? currentId : value, fieldName);
+}
+
+async function normalizeTransferSnapshot(tx, snapshot, item) {
+  const ubicationId = resolveSnapshotId(
+    snapshot,
+    'ubication_destino_id',
+    item.id_ubication,
+    'Ubicación destino'
+  );
+  const departmentId = resolveSnapshotId(
+    snapshot,
+    'department_destino_id',
+    item.id_department,
+    'Departamento destino'
+  );
+  const [ubication, department] = await Promise.all([
+    tx.ubications.findUnique({ where: { id: ubicationId }, select: { id: true, name: true } }),
+    tx.departments.findUnique({
+      where: { id: departmentId },
+      select: { id: true, name: true, id_ubication: true },
+    }),
+  ]);
+
+  if (!ubication) throw new AppError('Ubicación destino no encontrada', 400);
+  if (!department) throw new AppError('Departamento destino no encontrado', 400);
+  if (department.id_ubication !== null && department.id_ubication !== ubication.id) {
+    throw new AppError('El departamento destino no pertenece a la ubicación seleccionada', 400);
+  }
+
+  const administrativeAreaId = resolveSnapshotAdministrativeArea(
+    snapshot,
+    item.id_administrative_area
+  );
+  const administrativeArea = administrativeAreaId === null
+    ? null
+    : await tx.inventory_administrative_areas.findUnique({
+        where: { id: administrativeAreaId },
+        select: { id: true, name: true },
+      });
+  if (administrativeAreaId !== null && !administrativeArea) {
+    throw new AppError('Área administradora destino no encontrada', 400);
+  }
+
+  return {
+    ...snapshot,
+    tag: item.tag,
+    serie: item.device_details?.serie ?? null,
+    ip: item.device_details?.ip ?? null,
+    ubication_destino_id: ubication.id,
+    ubication_destino_name: ubication.name,
+    department_destino_id: department.id,
+    department_destino_name: department.name,
+    administrative_area_destino_id: administrativeAreaId,
+    administrative_area_destino_name: administrativeArea?.name ?? '',
+  };
+}
+
+function readSnapshotId(snapshot, key, currentId) {
+  const value = snapshot?.[key];
+  if (value === undefined || value === null || value === '') return currentId ?? null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+async function serializeTransferRequests(requests, db = prisma) {
+  if (requests.length === 0) return [];
+
+  const destinations = requests.map((request) => {
+    const snapshot = request.snapshot && typeof request.snapshot === 'object' && !Array.isArray(request.snapshot)
+      ? request.snapshot
+      : {};
+    return {
+      request,
+      snapshot,
+      ubicationId: readSnapshotId(snapshot, 'ubication_destino_id', request.item.id_ubication),
+      departmentId: readSnapshotId(snapshot, 'department_destino_id', request.item.id_department),
+      administrativeAreaId: readSnapshotId(
+        snapshot,
+        'administrative_area_destino_id',
+        request.item.id_administrative_area
+      ),
+    };
+  });
+  const ids = (key) => [...new Set(destinations.map((entry) => entry[key]).filter(Number.isInteger))];
+  const [ubications, departments, administrativeAreas] = await Promise.all([
+    ids('ubicationId').length
+      ? db.ubications.findMany({ where: { id: { in: ids('ubicationId') } }, select: { id: true, name: true } })
+      : [],
+    ids('departmentId').length
+      ? db.departments.findMany({ where: { id: { in: ids('departmentId') } }, select: { id: true, name: true, id_ubication: true } })
+      : [],
+    ids('administrativeAreaId').length
+      ? db.inventory_administrative_areas.findMany({ where: { id: { in: ids('administrativeAreaId') } }, select: { id: true, name: true } })
+      : [],
+  ]);
+  const ubicationsById = new Map(ubications.map((entry) => [entry.id, entry]));
+  const departmentsById = new Map(departments.map((entry) => [entry.id, entry]));
+  const administrativeAreasById = new Map(administrativeAreas.map((entry) => [entry.id, entry]));
+
+  return destinations.map(({ request, snapshot, ubicationId, departmentId, administrativeAreaId }) => {
+    const ubication = ubicationsById.get(ubicationId);
+    const department = departmentsById.get(departmentId);
+    const administrativeArea = administrativeAreasById.get(administrativeAreaId);
+    const departmentMatchesUbication =
+      department && (department.id_ubication === null || department.id_ubication === ubicationId);
+    const canonicalSnapshot = {
+      ...snapshot,
+      tag: request.item.tag,
+      serie: request.item.device_details?.serie ?? null,
+      ip: request.item.device_details?.ip ?? null,
+      ubication_destino_id: ubication ? ubication.id : null,
+      ubication_destino_name: ubication?.name ?? null,
+      department_destino_id: departmentMatchesUbication ? department.id : null,
+      department_destino_name: departmentMatchesUbication ? department.name : null,
+      administrative_area_destino_id: administrativeArea?.id ?? null,
+      administrative_area_destino_name: administrativeArea?.name ?? '',
+    };
+
+    return serializeTransferRequest({ ...request, snapshot: canonicalSnapshot });
+  });
+}
+
 function buildScopeWhere(scope) {
   return scope?.technologyOnly ? { item: { is: TECHNOLOGY_SCOPE_WHERE } } : {};
 }
@@ -69,29 +194,49 @@ function buildScopeWhere(scope) {
 export function buildPreviewInventory(request, item) {
   const snapshot = request.snapshot || {};
   const technology = item.device_details;
+  const hasUbicationDestination = Object.hasOwn(snapshot, 'ubication_destino_id');
+  const hasDepartmentDestination = Object.hasOwn(snapshot, 'department_destino_id');
+  const hasAdministrativeAreaDestination = Object.hasOwn(snapshot, 'administrative_area_destino_id');
 
   return mapInventoryItem({
     ...item,
-    ubications: { name: snapshot.ubication_destino_name || item.ubications?.name || null },
-    departments: { name: snapshot.department_destino_name || item.departments?.name || null },
+    ubications: {
+      name: hasUbicationDestination
+        ? snapshot.ubication_destino_name || null
+        : item.ubications?.name || null,
+    },
+    departments: {
+      name: hasDepartmentDestination
+        ? snapshot.department_destino_name || null
+        : item.departments?.name || null,
+    },
     administrative_area: {
-      id: snapshot.administrative_area_destino_id ?? item.id_administrative_area ?? null,
-      name:
-        snapshot.administrative_area_destino_name || item.administrative_area?.name || null,
+      id: hasAdministrativeAreaDestination
+        ? snapshot.administrative_area_destino_id
+        : item.id_administrative_area ?? null,
+      name: hasAdministrativeAreaDestination
+        ? snapshot.administrative_area_destino_name || null
+        : item.administrative_area?.name || null,
     },
     device_details: technology
       ? {
           ...technology,
-          serie: snapshot.serie || technology.serie,
-          ip: snapshot.ip ?? technology.ip,
+          serie: technology.serie,
+          ip: technology.ip,
         }
       : null,
-    tag: snapshot.tag || item.tag,
+    tag: item.tag,
     user: snapshot.userRecibe || snapshot.userName || item.user,
     observation: snapshot.observation || item.observation,
-    id_ubication: snapshot.ubication_destino_id ?? item.id_ubication,
-    id_department: snapshot.department_destino_id ?? item.id_department,
-    id_administrative_area: snapshot.administrative_area_destino_id ?? item.id_administrative_area,
+    id_ubication: hasUbicationDestination
+      ? snapshot.ubication_destino_id
+      : item.id_ubication,
+    id_department: hasDepartmentDestination
+      ? snapshot.department_destino_id
+      : item.id_department,
+    id_administrative_area: hasAdministrativeAreaDestination
+      ? snapshot.administrative_area_destino_id
+      : item.id_administrative_area,
   });
 }
 
@@ -118,7 +263,7 @@ export const getAll = async (currentUser, query = {}) => {
     include: transferInclude,
   });
 
-  return { data: requests.map(serializeTransferRequest) };
+  return { data: await serializeTransferRequests(requests) };
 };
 
 export const getMine = async (currentUser, query = {}) => {
@@ -136,7 +281,7 @@ export const getMine = async (currentUser, query = {}) => {
     include: transferInclude,
   });
 
-  return { data: requests.map(serializeTransferRequest) };
+  return { data: await serializeTransferRequests(requests) };
 };
 
 export async function createPendingTransferRequest({
@@ -151,7 +296,7 @@ export async function createPendingTransferRequest({
 
     const item = await tx.inventory_items.findUnique({
       where: { id: itemId },
-      include: { device_details: { select: { id: true } } },
+      include: { device_details: { select: { serie: true, ip: true } } },
     });
     if (!item) throw new AppError('Bien no encontrado', 404);
     assertInventoryItemInScope(item, scope);
@@ -164,11 +309,13 @@ export async function createPendingTransferRequest({
       throw new AppError('Ya existe una solicitud pendiente para este bien', 409);
     }
 
+    const canonicalSnapshot = await normalizeTransferSnapshot(tx, snapshot, item);
+
     return tx.inventory_transfer_requests.create({
       data: {
         item_id: itemId,
         requester_id: requesterId,
-        snapshot,
+        snapshot: canonicalSnapshot,
       },
       include: { requester: userSummarySelect },
     });
@@ -178,7 +325,9 @@ export async function createPendingTransferRequest({
 export const create = async (payload, currentUser) => {
   const itemId = parseId(payload?.item_id, 'ID de bien');
   const snapshot =
-    payload?.snapshot && typeof payload.snapshot === 'object' ? payload.snapshot : null;
+    payload?.snapshot && typeof payload.snapshot === 'object' && !Array.isArray(payload.snapshot)
+      ? payload.snapshot
+      : null;
 
   if (!snapshot) {
     throw new AppError('La información del traslado es obligatoria', 400);
@@ -246,21 +395,8 @@ export const approve = async (idParam, payload, currentUser) => {
 
         assertInventoryItemInScope(item, scope);
 
-        const nextAdministrativeAreaId = resolveSnapshotAdministrativeArea(
-          snapshot,
-          item.id_administrative_area
-        );
-
-        if (nextAdministrativeAreaId !== null) {
-          const administrativeArea = await tx.inventory_administrative_areas.findUnique({
-            where: { id: nextAdministrativeAreaId },
-            select: { id: true },
-          });
-
-          if (!administrativeArea) {
-            throw new AppError('Área administradora destino no encontrada', 400);
-          }
-        }
+        const canonicalSnapshot = await normalizeTransferSnapshot(tx, snapshot, item);
+        const nextAdministrativeAreaId = canonicalSnapshot.administrative_area_destino_id;
 
         const claimedRequest = await tx.inventory_transfer_requests.updateMany({
           where: { id: request.id, status: 'PENDING' },
@@ -269,6 +405,7 @@ export const approve = async (idParam, payload, currentUser) => {
             approver_id: currentUser?.id ?? null,
             review_notes: reviewNotes,
             reviewed_at: reviewedAt,
+            snapshot: canonicalSnapshot,
           },
         });
 
@@ -276,22 +413,26 @@ export const approve = async (idParam, payload, currentUser) => {
           throw new AppError('La solicitud ya fue procesada', 409);
         }
 
-        const clearAssignedUser = shouldClearAssignedUser(snapshot);
+        const clearAssignedUser = shouldClearAssignedUser(
+          canonicalSnapshot.department_destino_name
+        );
         const assignedUser =
-          typeof snapshot.userRecibe === 'string' ? snapshot.userRecibe.trim() : '';
+          typeof canonicalSnapshot.userRecibe === 'string'
+            ? canonicalSnapshot.userRecibe.trim()
+            : '';
         const nextUser = clearAssignedUser
           ? null
-          : assignedUser || snapshot.userName || item.user;
+          : assignedUser || canonicalSnapshot.userName || item.user;
 
         const nextItem = await tx.inventory_items.update({
           where: { id: request.item_id },
           data: {
-            id_ubication: snapshot.ubication_destino_id ?? item.id_ubication,
-            id_department: snapshot.department_destino_id ?? item.id_department,
+            id_ubication: canonicalSnapshot.ubication_destino_id,
+            id_department: canonicalSnapshot.department_destino_id,
             id_administrative_area: nextAdministrativeAreaId,
             user: nextUser,
             transferdate: new Date(),
-            observation: snapshot.observation ?? item.observation,
+            observation: canonicalSnapshot.observation ?? item.observation,
             updated_by: currentUser?.id ?? null,
           },
           include: includeRelations,
@@ -312,7 +453,7 @@ export const approve = async (idParam, payload, currentUser) => {
           userId: currentUser?.id,
           source: 'inventory_transfer_requests.approve',
           metadata: {
-            transfer_snapshot: snapshot,
+            transfer_snapshot: canonicalSnapshot,
             transfer_request_id: request.id,
             transfer_requester_id: request.requester_id,
             transfer_requester_name:

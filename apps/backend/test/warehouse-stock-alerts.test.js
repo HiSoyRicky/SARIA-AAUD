@@ -11,7 +11,7 @@ test('alertas consideran el stock total de insumos activos, incluso sin movimien
       return [{ id: 5, code: 'A', name: 'Papel', unit: 'RES', min_stock: 5, quantity: 4n }];
     },
   });
-  assert.match(query, /LEFT JOIN warehouse_stock/);
+  assert.match(query, /INNER JOIN warehouse_stock/);
   assert.match(query, /WHERE i\.active = true/);
   assert.match(query, /HAVING COALESCE\(SUM\(s\.quantity\), 0\) <= i\.min_stock/);
   assert.deepEqual(result, [{ item: { id: 5, code: 'A', name: 'Papel', unit: 'RES', min_stock: 5 }, quantity: 4 }]);

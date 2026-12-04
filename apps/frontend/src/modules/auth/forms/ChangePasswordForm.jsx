@@ -2,9 +2,12 @@
 
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock } from 'lucide-react';
 import { useState } from 'react';
-import { Users } from '../../inventory/devices/services/inventory.api';
+import api from '../../../shared/api/apiClient';
+import useAuth from '../../../shared/hooks/useAuth';
 
-function ChangePasswordForm({ userId, userEmail, onLogout }) {
+function ChangePasswordForm({ userEmail, onLogout }) {
+  const { mustChangePassword } = useAuth();
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNew, setShowNew] = useState(false);
@@ -18,13 +21,13 @@ function ChangePasswordForm({ userId, userEmail, onLogout }) {
     setError('');
     setSuccess('');
 
-    if (!newPassword || !confirmPassword) {
-      setError('Por favor, completa ambos campos.');
+    if ((!mustChangePassword && !currentPassword) || !newPassword || !confirmPassword) {
+      setError('Por favor, completa los campos requeridos.');
       return;
     }
 
-    if (newPassword.length < 8) {
-      setError('La contraseña debe tener al menos 8 caracteres.');
+    if (newPassword.length < 8 || !/[a-z]/.test(newPassword) || !/[A-Z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      setError('Usa al menos 8 caracteres, una mayúscula, una minúscula y un número.');
       return;
     }
 
@@ -35,13 +38,22 @@ function ChangePasswordForm({ userId, userEmail, onLogout }) {
 
     try {
       setLoading(true);
-      await Users.updatePassword(userId, newPassword);
+      await api.post('/api/auth/password', {
+        ...(mustChangePassword ? {} : { currentPassword }),
+        newPassword,
+      });
       setSuccess('Contraseña actualizada correctamente.');
+      setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
 
       if (onLogout) {
-        setTimeout(() => onLogout(), 2000);
+        window.setTimeout(async () => {
+          const loggedOut = await onLogout();
+          if (!loggedOut) {
+            setError('Contraseña actualizada, pero no se pudo cerrar la sesión. Inténtalo de nuevo.');
+          }
+        }, 2000);
       }
     } catch (err) {
       setError(err?.response?.data?.error || 'Error al actualizar la contraseña.');
@@ -82,6 +94,23 @@ function ChangePasswordForm({ userId, userEmail, onLogout }) {
           readOnly
         />
 
+        {!mustChangePassword && (
+          <div className="space-y-1">
+            <label htmlFor="currentPassword" className="block text-sm font-medium text-gray-700">
+              Contraseña actual
+            </label>
+            <input
+              id="currentPassword"
+              type="password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              required
+              autoComplete="current-password"
+            />
+          </div>
+        )}
+
         {/* Nueva contraseña */}
         <div className="space-y-1">
           <label htmlFor="newPassword" className="block text-sm font-medium text-gray-700">
@@ -106,7 +135,7 @@ function ChangePasswordForm({ userId, userEmail, onLogout }) {
             </button>
           </div>
           <p className="text-xs text-gray-500">
-            Mínimo 8 caracteres. Combina letras, números y símbolos si es posible.
+            Mínimo 8 caracteres con mayúscula, minúscula y número.
           </p>
         </div>
 

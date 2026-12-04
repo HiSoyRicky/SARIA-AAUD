@@ -1,4 +1,5 @@
 import { prisma } from '../../config/prisma.js';
+import { runWithActivityLoggingTransaction } from '../../common/services/activityLogger.js';
 import AppError from '../../common/utils/AppError.js';
 import { Prisma } from '@prisma/client';
 
@@ -15,7 +16,7 @@ export const findStockAlerts = async (db = prisma) => {
     SELECT i.id, i.code, i.name, i.unit, i.min_stock,
            COALESCE(SUM(s.quantity), 0) AS quantity
     FROM warehouse_items i
-    LEFT JOIN warehouse_stock s ON s.item_id = i.id
+    INNER JOIN warehouse_stock s ON s.item_id = i.id
     WHERE i.active = true
     GROUP BY i.id
     HAVING COALESCE(SUM(s.quantity), 0) <= i.min_stock
@@ -100,12 +101,14 @@ async function createIdempotentMovements(expectedMovements, createMovements) {
   try {
     return await prisma.$transaction(
       async (tx) => {
-        const existing = await findExisting(tx);
-        if (existing.length) {
-          return resolveExistingIdempotentMovements(existing, expectedMovements);
-        }
+        return runWithActivityLoggingTransaction(tx, async () => {
+          const existing = await findExisting(tx);
+          if (existing.length) {
+            return resolveExistingIdempotentMovements(existing, expectedMovements);
+          }
 
-        return createMovements(tx);
+          return createMovements(tx);
+        });
       },
       { maxWait: 10000, timeout: 120000 }
     );
@@ -133,6 +136,12 @@ export const findItemById = async (id, db = prisma) =>
   db.warehouseItem.findUnique({
     where: { id: Number(id) },
     select: itemSelect,
+  });
+
+export const findItemsByIds = async (ids, db = prisma) =>
+  db.warehouseItem.findMany({
+    where: { id: { in: ids.map(Number) } },
+    select: { id: true, active: true },
   });
 
 export const createItem = async (data) =>

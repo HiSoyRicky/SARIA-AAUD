@@ -129,11 +129,6 @@ function InventoryDetailModal({ isOpen, onClose, item }) {
     assetType.includes('REAL_ESTATE') ||
     assetType.includes('INMUEBLE');
   const isProperty = Boolean(item.property_details) && !isVehicle && !isRealEstate;
-  const assetManagementType = isTechnology
-    ? 'Tecnología'
-    : isVehicle
-      ? 'Bienes patrimoniales · Vehículo'
-      : 'Bienes patrimoniales';
   const classification = item.classification?.description || item.classification?.code_new;
   const details = (entries) =>
     entries.filter(

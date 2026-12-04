@@ -3,6 +3,7 @@
 import {
   parseWithZod,
   z,
+  zOptionalString,
   zRequiredInt,
   zRequiredString,
 } from '../../common/utils/zodValidation.js';
@@ -45,10 +46,19 @@ const loginSchema = z.object({
   password: zRequiredString('Contraseña requerida'),
 });
 
+const changePasswordSchema = z.object({
+  currentPassword: zOptionalString('La contraseña actual debe ser texto'),
+  newPassword: passwordSchema,
+}).strict();
+
 export const validateRegisterPayload = (payload) => {
   return parseWithZod(registerSchema, payload);
 };
 
 export const validateLoginPayload = (payload) => {
   return parseWithZod(loginSchema, payload);
+};
+
+export const validateChangePasswordPayload = (payload) => {
+  return parseWithZod(changePasswordSchema, payload);
 };

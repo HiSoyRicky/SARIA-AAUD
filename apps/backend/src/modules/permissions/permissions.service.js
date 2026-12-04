@@ -1,9 +1,13 @@
 // permissions.service.js
 
-import { buildPermissionCode } from '../../common/rbac/permissions.catalog.js';
+import {
+  buildPermissionCode,
+} from '../../common/rbac/permissions.catalog.js';
 import * as permissionsRepository from '../../common/rbac/permissions.repository.js';
 import {
+  expandPermissionCodes,
   getEffectivePermissionCodesForUser,
+  hasPermissionCode,
   getRolePermissionCodes,
   getUserPermissionOverrideCodes,
   normalizePermissionCodes,
@@ -60,6 +64,31 @@ function mapUserSummary(user) {
   };
 }
 
+async function getActorPermissionCodes(actor) {
+  const actorId = Number(actor?.id);
+
+  if (!Number.isInteger(actorId) || actorId <= 0) {
+    throw new AppError('Usuario no autenticado', 401);
+  }
+
+  return getEffectivePermissionCodesForUser({ userId: actorId });
+}
+
+function assertNoPrivilegeEscalation({ actorCodes, requestedCodes }) {
+  const unauthorized = requestedCodes.filter(
+    (permissionCode) =>
+      !hasPermissionCode({ grantedCodes: actorCodes, requiredCode: permissionCode })
+  );
+
+  if (unauthorized.length) {
+    throw new AppError(
+      'No puede asignar permisos que usted no posee',
+      403,
+      'PERMISSION_PRIVILEGE_ESCALATION'
+    );
+  }
+}
+
 export const getOverview = async () => {
   const [roles, permissions] = await Promise.all([
     permissionsRepository.findRoles(),
@@ -104,7 +133,7 @@ export const getRolePermissions = async (idRoleParam) => {
   return mapRolePermissionSummary(role, permissionCodes);
 };
 
-export const updateRolePermissions = async (idRoleParam, payload) => {
+export const updateRolePermissions = async (idRoleParam, payload, actor) => {
   const roleId = parseRoleId(idRoleParam);
   const role = await permissionsRepository.findRoleById(roleId);
   if (!role) throw new AppError('Rol no encontrado', 404);
@@ -116,6 +145,11 @@ export const updateRolePermissions = async (idRoleParam, payload) => {
   const requestedPermissions = Array.isArray(payload?.permissions) ? payload.permissions : [];
 
   const normalized = normalizePermissionCodes(requestedPermissions);
+  const actorCodes = await getActorPermissionCodes(actor);
+  assertNoPrivilegeEscalation({
+    actorCodes,
+    requestedCodes: expandPermissionCodes(normalized),
+  });
 
   const result = await setRolePermissionsByCodes({
     roleId,
@@ -161,7 +195,7 @@ export const getUserPermissions = async (idUserParam) => {
   };
 };
 
-export const updateUserPermissions = async (idUserParam, payload) => {
+export const updateUserPermissions = async (idUserParam, payload, actor) => {
   const userId = Number(idUserParam);
 
   if (!Number.isInteger(userId) || userId <= 0) {
@@ -179,11 +213,24 @@ export const updateUserPermissions = async (idUserParam, payload) => {
 
   const grants = Array.isArray(payload?.grants) ? payload.grants : [];
   const denies = Array.isArray(payload?.denies) ? payload.denies : [];
+  const normalizedGrants = normalizePermissionCodes(grants);
+  const normalizedDenies = normalizePermissionCodes(denies);
+  const [actorCodes, roleCodes] = await Promise.all([
+    getActorPermissionCodes(actor),
+    getRolePermissionCodes(targetUser.id_rol),
+  ]);
+
+  const deniedCodes = new Set(normalizedDenies);
+  const requestedEffectiveCodes = expandPermissionCodes([
+    ...roleCodes,
+    ...normalizedGrants,
+  ]).filter((permissionCode) => !deniedCodes.has(permissionCode));
+  assertNoPrivilegeEscalation({ actorCodes, requestedCodes: requestedEffectiveCodes });
 
   const result = await setUserPermissionOverridesByCodes({
     userId,
-    grants,
-    denies,
+    grants: normalizedGrants,
+    denies: normalizedDenies,
   });
 
   return {

@@ -37,7 +37,7 @@ const MaintenancePage = ({ onRetry }) => {
 
         {/* Mensaje principal */}
         <p className="text-gray-600 text-lg leading-relaxed mb-3">
-          El Sistema Institucional AAUD se encuentra temporalmente fuera de servicio.
+          SARIA se encuentra temporalmente fuera de servicio.
         </p>
 
         {/* Explicación */}

@@ -1,13 +1,13 @@
 // TonerDeliveryPrint.jsx
 
-import FranjaInferior from '@/assets/images/FranjaInferior.png';
-import LogoDerecha from '@/assets/images/LogoDerecha.png';
-import LogoIzquierda from '@/assets/images/LogoIzquierda.png';
-import MarcaAgua from '@/assets/images/marca-agua.png';
+import FranjaInferior from '@/assets/images/FranjaInferior.webp';
+import LogoDerecha from '@/assets/images/LogoDerecha.webp';
+import LogoIzquierda from '@/assets/images/LogoIzquierda.webp';
+import MarcaAgua from '@/assets/images/marca-agua.webp';
 import { forwardRef } from 'react';
 
 const TransferPrint = forwardRef(function TransferPrint(
-  { device = {}, fecha, setDevice, departments = [] },
+  { device = {}, fecha },
   ref
 ) {
   const transfiere = device.role === 'transfiere' ? device.userName : device.userTransfiere;
@@ -244,11 +244,11 @@ const TransferPrint = forwardRef(function TransferPrint(
                     se recuerda lo siguiente:
                     <br />
                     <br />
-                    "El servidor público deberá tomar las precauciones necesarias a fin de evitar el
+                    &quot;El servidor público deberá tomar las precauciones necesarias a fin de evitar el
                     deterioro, inutilización o destrucción del mobiliario y equipo. El pago de los
                     daños que sufra el mobiliario y/o equipo correrá por cuenta del servidor
                     público, una vez se compruebe plenamente su responsabilidad por culpa o
-                    negligencia."
+                    negligencia.&quot;
                   </em>
                 </p>
               </td>

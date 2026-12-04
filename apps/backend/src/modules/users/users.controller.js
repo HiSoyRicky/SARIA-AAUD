@@ -24,12 +24,12 @@ export const search = catchAsync(async (req, res) => {
 });
 
 export const create = catchAsync(async (req, res) => {
-  const data = await service.create(req.body);
+  const data = await service.create(req.body, { actor: req.user });
   res.json(data);
 });
 
 export const update = catchAsync(async (req, res) => {
-  const data = await service.update(req.params.id, req.body);
+  const data = await service.update(req.params.id, req.body, { actor: req.user });
   res.json(data);
 });
 

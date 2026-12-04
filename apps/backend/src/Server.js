@@ -1,5 +1,5 @@
 // Server.js
-// Sistema AAUD
+// SARIA - AAUD - Sistema de Administración de Recursos, Incidencias y Activos
 // Autor: Ricardo Vargas
 // Fecha de inicio 07/07/2025
 // Fecha de presentación 07/07/2026
@@ -7,7 +7,7 @@
 import { createServer } from 'node:http';
 import app from './app.js';
 import { logger } from './common/logger.js';
-import { env } from './config/env.js';
+import { env, validateEnvironment } from './config/env.js';
 import { prisma } from './config/prisma.js';
 import { initSocket } from './config/socket.js';
 import { synchronizeIncidentTicketNumberSequence } from './modules/incidents/ticketSequence.js';
@@ -17,18 +17,20 @@ const server = createServer(app);
 
 async function startServer() {
   try {
+    validateEnvironment();
     await prisma.$connect();
     logger.info('Conexión a base de datos establecida');
     await synchronizeIncidentTicketNumberSequence(prisma);
     logger.info('Secuencia de tickets de incidencias sincronizada');
-    const classificationSync = await prisma.$transaction((tx) => syncInventoryClassification({ db: tx }), { timeout: 120000 });
+    const classificationSync = await prisma.$transaction(
+      (tx) => syncInventoryClassification({ db: tx }),
+      { timeout: 120000 }
+    );
     logger.info(classificationSync, 'Clasificación patrimonial sincronizada');
 
     const io = initSocket(server);
     app.set('io', io);
-    app.set('trust proxy', 1);
-
-    server.listen(env.PORT, '0.0.0.0', () => {
+    server.listen(env.PORT, env.HOST, () => {
       logger.info({ port: env.PORT }, 'Servidor escuchando');
     });
   } catch (error) {

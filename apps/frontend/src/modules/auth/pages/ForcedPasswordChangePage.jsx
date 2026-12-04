@@ -4,7 +4,7 @@ import useAuth from '../../../shared/hooks/useAuth';
 import ChangePasswordForm from '../forms/ChangePasswordForm';
 
 function ForcedPasswordChangePage() {
-  const { loggedUserId, username, logout } = useAuth();
+  const { username, logout } = useAuth();
 
   return (
     <div className="flex items-center justify-center min-h-screen px-4 py-8 bg-gradient-to-br from-slate-100 to-blue-50">
@@ -16,7 +16,7 @@ function ForcedPasswordChangePage() {
           </p>
         </div>
 
-        <ChangePasswordForm userId={loggedUserId} userEmail={username} onLogout={logout} />
+        <ChangePasswordForm userEmail={username} onLogout={logout} />
       </div>
     </div>
   );

@@ -12,7 +12,6 @@ const Warehouse = {
   createMovement: (data) => api.post('/api/warehouse/movements', data).then((res) => res.data),
   createBatchOut: (data) => api.post('/api/warehouse/movements/batch', data).then((res) => res.data),
   createBatchIn: (data) => api.post('/api/warehouse/movements/batch-in', data).then((res) => res.data),
-  createBatchOut: (data) => api.post('/api/warehouse/movements/batch', data).then((res) => res.data),
   fetchUbications: () => api.get('/api/ubications').then((res) => res.data),
   fetchDepartments: () => api.get('/api/departments').then((res) => res.data),
 };

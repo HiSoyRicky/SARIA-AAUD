@@ -2,6 +2,7 @@
 
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
+import crypto from 'node:crypto';
 import {
   getEffectivePermissionCodesForUser,
   normalizePermissionCodes,
@@ -12,8 +13,8 @@ import * as repository from './auth.repository.js';
 import * as validator from './auth.validator.js';
 
 function getJwtSecret() {
-  if (!process.env.JWT_SECRET) {
-    throw new Error('JWT_SECRET no está definido');
+  if (!process.env.JWT_SECRET || Buffer.byteLength(process.env.JWT_SECRET) < 32) {
+    throw new Error('JWT_SECRET no está configurado con la longitud requerida');
   }
   return process.env.JWT_SECRET;
 }
@@ -30,6 +31,26 @@ function normalizeUsername(username) {
   return String(username || '')
     .trim()
     .toLowerCase();
+}
+
+function issueSession(user, permissions) {
+  const csrfToken = crypto.randomBytes(32).toString('base64url');
+  const token = jwt.sign(
+    {
+      type: 'user',
+      id: user.id,
+      csrf: csrfToken,
+    },
+    getJwtSecret(),
+    {
+      algorithm: 'HS256',
+      expiresIn: '60m',
+      issuer: 'aaud-api',
+      audience: 'aaud-web',
+    }
+  );
+
+  return { token, csrfToken, usuario: dto.mapLoginUser(user, permissions) };
 }
 
 export const register = async (payload) => {
@@ -84,13 +105,11 @@ export const login = async (payload) => {
 
     const user = await repository.findActiveUserWithRoleByUsername(usernameNormalized);
 
-    if (!user) {
-      throw new AuthServiceError('Credenciales inválidas', 401);
-    }
-
-    const isPasswordValid = await bcrypt.compare(validated.password, user.password);
+    const isPasswordValid = user?.password
+      ? await bcrypt.compare(validated.password, user.password)
+      : false;
     if (!isPasswordValid) {
-      throw new AuthServiceError('Contraseña incorrecta', 401);
+      throw new AuthServiceError('Credenciales inválidas', 401);
     }
 
     const permissions = normalizePermissionCodes(
@@ -100,19 +119,7 @@ export const login = async (payload) => {
       })
     );
 
-    const token = jwt.sign(
-      {
-        id: user.id,
-        role: user.roles.name,
-        roleId: user.id_rol,
-        mustChangePassword: Boolean(user.must_change_password),
-        permissions,
-      },
-      getJwtSecret(),
-      { expiresIn: '60m' }
-    );
-
-    return dto.mapLoginResponse(user, token, permissions);
+    return issueSession(user, permissions);
   } catch (error) {
     if (error instanceof AuthServiceError) {
       throw error;
@@ -122,5 +129,52 @@ export const login = async (payload) => {
     }
 
     throw new AuthServiceError('Error del servidor', 500);
+  }
+};
+
+export const getSession = async (currentUser) => {
+  const user = await repository.findActiveUserWithRoleById(currentUser?.id);
+  if (!user) throw new AuthServiceError('Usuario inactivo o no válido', 401);
+
+  const permissions = normalizePermissionCodes(
+    await getEffectivePermissionCodesForUser({ userId: user.id, roleId: user.id_rol })
+  );
+
+  return {
+    usuario: dto.mapLoginUser(user, permissions),
+    csrfToken: currentUser.csrfToken,
+  };
+};
+
+export const changeOwnPassword = async (currentUser, payload) => {
+  try {
+    const validated = validator.validateChangePasswordPayload(payload);
+    const user = await repository.findActiveUserWithRoleById(currentUser?.id);
+    if (!user?.password) throw new AuthServiceError('Usuario inactivo o no válido', 401);
+
+    if (!user.must_change_password) {
+      if (!validated.currentPassword || !(await bcrypt.compare(validated.currentPassword, user.password))) {
+        throw new AuthServiceError('La contraseña actual no es válida', 400);
+      }
+    }
+
+    const updatedUser = await repository.updatePassword(
+      user.id,
+      await bcrypt.hash(validated.newPassword, 12)
+    );
+    const permissions = normalizePermissionCodes(
+      await getEffectivePermissionCodesForUser({ userId: updatedUser.id, roleId: updatedUser.id_rol })
+    );
+
+    return {
+      usuario: dto.mapLoginUser(updatedUser, permissions),
+      csrfToken: currentUser.csrfToken,
+    };
+  } catch (error) {
+    if (error instanceof AuthServiceError) throw error;
+    if (error instanceof AppError) {
+      throw new AuthServiceError(error.message, error.statusCode || 400);
+    }
+    throw new AuthServiceError('No se pudo cambiar la contraseña', 500);
   }
 };

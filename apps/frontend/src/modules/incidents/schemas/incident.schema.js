@@ -25,6 +25,7 @@ export const incidentSchema = z.object({
   id_device: optionalPositiveInt,
   id_printer_model: optionalPositiveInt,
   id_printer_device: optionalPositiveInt,
+  id_item_device: optionalPositiveInt,
   id_toner: optionalPositiveInt,
   toner_color: z.preprocess((value) => {
     if (value === '' || value === null || value === undefined) {
@@ -40,4 +41,12 @@ export const incidentSchema = z.object({
 
   id_category: z.coerce.number().min(1, 'Seleccione una categoría'),
   other_category_detail: z.string().optional(),
+}).superRefine((data, context) => {
+  if (data.id_printer_device && data.id_item_device) {
+    context.addIssue({
+      code: 'custom',
+      path: ['id_item_device'],
+      message: 'Seleccione una sola impresora.',
+    });
+  }
 });

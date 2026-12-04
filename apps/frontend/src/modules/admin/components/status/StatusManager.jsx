@@ -1,10 +1,12 @@
 // StatusesManager.jsx
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import api from '../../../../shared/api/apiClient';
 import ActionButton from '../../../../shared/components/ui/ActionButton';
 import Pagination from '../../../../shared/components/ui/Pagination';
 import useAuth from '../../../../shared/hooks/useAuth';
+
+const API_URL = '/api/status';
 
 export default function StatusesManager() {
   const { hasPermission } = useAuth();
@@ -15,7 +17,6 @@ export default function StatusesManager() {
   const [editingId, setEditingId] = useState(null);
   const [editingName, setEditingName] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
-  const API_URL = `/api/status`;
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
 
@@ -27,14 +28,14 @@ export default function StatusesManager() {
   const paginatedStatuses = sortedStatuses.slice(startIndex, endIndex);
 
   //  Cargar dispositivos desde backend
-  const fetchStatuses = async () => {
+  const fetchStatuses = useCallback(async () => {
     try {
       const res = await api.get(API_URL);
       setStatuses(res.data);
     } catch (err) {
       console.error('Error al cargar estados:', err);
     }
-  };
+  }, []);
 
   //  Agregar nuevo estado
   const addStatus = async () => {
@@ -71,7 +72,7 @@ export default function StatusesManager() {
 
   useEffect(() => {
     fetchStatuses();
-  }, []);
+  }, [fetchStatuses]);
 
   return (
     <div>
