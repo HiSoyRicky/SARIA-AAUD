@@ -2,7 +2,7 @@
 
 Documento vivo y fuente principal de referencia: qué se requiere, qué existe, qué se hizo y qué falta.
 
-Actualizado: 2026-12-04. Este corte documenta la refactorización y validaciones locales de Fases 6–8. Se conservan los límites de versiones anteriores: no se consultaron bases institucionales ni producción, no se aplicaron migraciones productivas y no se creó commit, tag ni release. Evidencia PostgreSQL y navegador de este corte corresponde a datos y cuentas sintéticos en un entorno desechable.
+Actualizado: 2026-12-07. Este documento incluye la auditoría local y la implementación de infraestructura Docker documentada en la sección 15. No se consultaron bases institucionales ni producción, no se modificó el servidor, no se aplicaron migraciones productivas y no se publicó ninguna imagen. Las validaciones de Docker descritas en la sección 15 corresponden a datos sintéticos y entornos locales/desechables.
 
 ## 1. Requisitos funcionales
 
@@ -476,7 +476,7 @@ El escaneo actual del directorio detectó además una entrada `generic-api-key` 
 
 ### 14.6 Propuesta de release v1.8.0 (no ejecutada)
 
-La propuesta `v1.8.0` es **MINOR** por la consulta visible de permisos efectivos y las capacidades patrimoniales compatibles añadidas. El tag y `package.json` siguen en `v1.7.0`. La propuesta no es elegible mientras el árbol esté sucio ni mientras sigan abiertos los bloqueos de seguridad/autorización de 14.5. `release:check` no sustituye revisión de diff, integración en `main` ni autorización de publicación.
+La propuesta `v1.8.0` es **MINOR** por la consulta visible de permisos efectivos y las capacidades patrimoniales compatibles añadidas. Este texto se registró cuando el tag y `package.json` se encontraban en `v1.7.0`. **Actualización 2026-12-07:** el último tag válido del repositorio y `package.json` son `v1.8.0` y `1.8.0`; esa propuesta ya corresponde a la versión etiquetada vigente. La próxima versión requiere su propia clasificación y checklist. `release:check` no sustituye revisión de diff, integración en `main` ni autorización de publicación.
 
 **Agrupación propuesta de commits, sin staging ni creación:**
 
@@ -504,3 +504,37 @@ La propuesta `v1.8.0` es **MINOR** por la consulta visible de permisos efectivos
 7. En ventana aprobada, desplegar artefactos versionados, validar health/login/RBAC/inventario/almacén/incidencias/auditoría y observar logs sin secretos. Mantener artefactos previos y restaurar DB+adjuntos solo si el plan de compatibilidad lo requiere.
 
 No se ejecutaron los pasos de publicación. Los únicos pendientes técnicos inmediatos son resolver, con los responsables indicados, bloqueos de autenticación, autorización, integridad de almacén y validación del entorno de producción.
+
+## 15. Infraestructura Docker portable (2026-12-07)
+
+### Implementación local
+
+- Desarrollo Compose: PostgreSQL `aaud_dev` con volumen nombrado, backend Nodemon, Vite con proxy HTTP/Socket.IO, proxy de archivos heredados de solo lectura y volúmenes separados de `node_modules`. `make dev` migra antes de arrancar el backend.
+- Pruebas Compose: `compose.integration.yaml` usa `aaud_test` local con datos en `tmpfs`, sin puertos ni volúmenes persistentes. Se separó `test/*.test.js` del subárbol `test/postgres-integration`; `test:postgres` sigue siendo el único punto de entrada a esas pruebas y su preload seguro.
+- Producción: frontend Nginx no privilegiado, backend Node no privilegiado, tarea Prisma separada, imágenes GHCR por digest, PostgreSQL interno opcional sin puerto publicado, o URL externa. Healthchecks, rootfs de solo lectura, límites de recursos, `no-new-privileges` y rotación de logs.
+- Staging: proyecto/volumen/basedatos propios, separado de prod y enlazado solo a loopback en `18080`.
+- Restauración: proyecto PostgreSQL nuevo con red interna, volumen único, web de prueba opcional en `127.0.0.1:18081`, verificación SHA-256 y extracción de archivos con rechazo de rutas absolutas, traversal, links y tipos especiales.
+- Operación: `Makefile` con desarrollo, validación, build, migración, seed de desarrollo, respaldo Docker, empaquetado de dump PM2, restore, retención manual, deploy y rollback condicionado. No hay `down -v`, publicación ni deploy automáticos.
+- CI: valida código/Prisma, pruebas unitarias y PostgreSQL aislado, Compose, arranque/health/persistencia, ciclo backup/restore, builds y Trivy. GHCR solo se publica mediante `workflow_dispatch` con `publish_images=true`; no hay job de despliegue.
+- Apache/PM2 y `infrastructure/deploy.sh` permanecen intactos. README enlaza `docs/docker/OPERATIONS.md` para el procedimiento completo y PowerShell/WSL2.
+
+### Evidencia ejecutada en este checkout
+
+- `npm run check` con variables de prueba locales: ESLint pasó; backend **36/36**, frontend **15/15**, herramientas **3/3**; build Vite terminó. Quedaron dos avisos Rollup no bloqueantes sobre comentarios de Zod.
+- `npm run prisma:validate`: esquema válido; no se conectó a PostgreSQL.
+- `docker compose config --quiet`: pasaron desarrollo, integración, producción externa, producción interna, staging y restore; se comprobó que staging publica solo `127.0.0.1:18080`.
+- `bash -n` pasó en los scripts. Comprobaciones temporales confirmaron que backup prod rechaza la ausencia de `AAUD_DATA_DIR`, prune en modo normal no elimina y restore rechaza checksums incorrectos.
+- `package-backup.sh` empaquetó un dump de cabecera sintética y archivos ficticios en `/tmp`; los tres checksums pasaron. No fue un dump PostgreSQL real ni una restauración DB.
+- El YAML de Actions parseó correctamente con PyYAML. `make help`, dry-run de Make y `git diff --check` pasaron.
+- `graphify update .`: 2,706 nodos, 6,763 relaciones y 175 comunidades.
+
+### Límite de validación Docker y riesgos abiertos
+
+- `make test` y el build de imágenes se intentaron con proyectos/tags temporales. El daemon descargó las imágenes base pero falló al crear un contenedor/capa `RUN` con `OCI runtime create failed: unknown version specified`. No se completó inicio de servicios, migración, prueba PostgreSQL, build final ni round-trip real de backup/restore. El cleanup retiró el contenedor y la red de prueba; no quedó un volumen temporal ni tag `codex`.
+- El plugin Buildx no está instalado en este host. Actions lo prepara con `setup-buildx-action`; todavía hay que ejecutar el workflow en GitHub y repetir `make dev`, `make test`, build y restauración en un Docker Engine funcional antes de considerar probada la transición.
+- No se verificaron en producción: topología/versión de PostgreSQL, migraciones aplicadas, vhost/TLS, rutas/permisos de archivos, DNS ni secretos. No se conectó a servidores ni bases institucionales ni se publicaron imágenes.
+- El historial de secreto JWT sigue siendo un gate de rotación confirmado por responsables. Las rutas estáticas `uploads`/fotos pueden exponer contenido y necesitan validación de clasificación/permisos. La ruta de upload de adjuntos de tóners no existe en el router backend auditado.
+- Se conserva una sola réplica backend: el rate limit público de incidencias vive en memoria por proceso y no existe coordinación entre réplicas.
+- El backup de base y archivos no es atómico; el corte requiere pausar escrituras y conservar una restauración verificada. Las migraciones Prisma no tienen rollback automático; las imágenes previas solo permiten rollback si el esquema es compatible.
+
+La versión oficial continúa en `v1.8.0`/`package.json` `1.8.0`. Este trabajo no cambia número de versión, no crea commit/tag/release, no despliega y no toca datos de producción.

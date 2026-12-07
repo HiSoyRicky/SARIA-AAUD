@@ -7,7 +7,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test test/*.test.js",
     "test:postgres": "node scripts/run-postgres-integration.js",
     "inventory:classification:preview": "node scripts/inventory-classification-preview.js",
     "dev": "node scripts/stop-existing-dev-server.js && nodemon src/Server.js",

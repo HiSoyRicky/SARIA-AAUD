@@ -1,8 +1,12 @@
 # Carpetas de Node
-node_modules
+**/node_modules
 npm-debug.log*
 yarn.lock
 pnpm-lock.yaml
+
+# Configuración y credenciales del entorno
+.env
+.env.*
 
 # Builds del frontend
 dist
@@ -25,6 +29,14 @@ src/generated
 *.log
 logs
 server/logs
+
+# Datos locales, adjuntos y respaldos
+.local
+backups
+**/public/uploads
+**/public/fotos_personal
+*.dump
+*.tar.gz
 
 # SO
 .DS_Store

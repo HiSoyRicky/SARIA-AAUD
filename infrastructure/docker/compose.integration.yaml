@@ -1,0 +1,50 @@
+name: aaud-test
+
+services:
+  postgres-test:
+    image: postgres:16.16-alpine3.24
+    environment:
+      POSTGRES_DB: aaud_test
+      POSTGRES_USER: aaud_test
+      POSTGRES_PASSWORD: aaud-test-only
+    tmpfs:
+      - /var/lib/postgresql/data:rw,nosuid,nodev,size=512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+    networks: [test]
+
+  test:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.dev
+      target: development
+    command:
+      - sh
+      - -ec
+      - npm run prisma:validate && npm run check && npm run prisma:deploy && npm run test:postgres --workspace=apps/backend
+    environment:
+      NODE_ENV: test
+      HOST: 127.0.0.1
+      PORT: 0
+      JWT_SECRET: aaud-test-only-secret-not-for-any-other-environment-0001
+      FRONTEND_BASE_URL: http://127.0.0.1:5173
+      API_PUBLIC_URL: http://127.0.0.1:3000
+      TRUST_PROXY_HOPS: 0
+      DATABASE_URL: postgresql://aaud_test:aaud-test-only@127.0.0.1:5432/aaud_test?schema=public
+      AAUD_TEST_DATABASE_URL: postgresql://aaud_test:aaud-test-only@127.0.0.1:5432/aaud_test?schema=public
+      MAIL_HOST: 127.0.0.1
+      MAIL_PORT: 1
+      INCIDENT_INTERNAL_RECIPIENTS: ""
+    network_mode: service:postgres-test
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+    init: true
+
+networks:
+  test:
+    driver: bridge

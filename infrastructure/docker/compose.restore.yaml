@@ -1,0 +1,103 @@
+services:
+  restore-db:
+    image: ${AAUD_RESTORE_POSTGRES_IMAGE:-postgres:16.16-alpine3.24}
+    environment:
+      POSTGRES_DB: aaud_restore
+      POSTGRES_USER: aaud_restore
+      POSTGRES_PASSWORD: aaud-restore-only
+    volumes:
+      - restore_postgres_data:/var/lib/postgresql/data
+      - type: bind
+        source: ${AAUD_RESTORE_BACKUP_DIR:?Set the verified backup directory}
+        target: /restore
+        read_only: true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks: [restore]
+
+  backend:
+    image: ${AAUD_RESTORE_BACKEND_IMAGE:-saria-aaud-backend:restore}
+    profiles: [restore-app]
+    environment:
+      NODE_ENV: staging
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATABASE_URL: postgresql://aaud_restore:aaud-restore-only@restore-db:5432/aaud_restore?schema=public
+      JWT_SECRET: ${AAUD_RESTORE_JWT_SECRET:?Set an ephemeral restore-only JWT secret}
+      FRONTEND_BASE_URL: ${AAUD_RESTORE_URL:-http://127.0.0.1:18081}
+      API_PUBLIC_URL: ${AAUD_RESTORE_URL:-http://127.0.0.1:18081}
+      TRUST_PROXY_HOPS: 0
+      MAIL_HOST: 127.0.0.1
+      MAIL_PORT: 1
+      MAIL_USER: ""
+      MAIL_PASS: ""
+    depends_on:
+      restore-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
+      start_period: 180s
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    networks: [restore]
+
+  frontend:
+    image: ${AAUD_RESTORE_FRONTEND_IMAGE:-saria-aaud-frontend:restore}
+    profiles: [restore-app]
+    ports:
+      - "127.0.0.1:${AAUD_RESTORE_HTTP_PORT:-18081}:8080"
+    volumes:
+      - type: bind
+        source: ${AAUD_RESTORE_FILES_DIR:?Set the extracted restore files directory}/uploads
+        target: /usr/share/nginx/html/uploads
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AAUD_RESTORE_FILES_DIR:?Set the extracted restore files directory}/fotos_personal
+        target: /usr/share/nginx/html/fotos_personal
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 8
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m
+      - /var/cache/nginx:rw,nosuid,nodev,noexec,size=32m
+      - /var/run:rw,nosuid,nodev,noexec,size=4m
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    networks: [restore]
+
+networks:
+  restore:
+    internal: true
+
+volumes:
+  restore_postgres_data:

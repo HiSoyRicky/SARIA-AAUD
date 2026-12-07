@@ -1,4 +1,7 @@
-FROM node:22-alpine AS builder
+ARG NODE_IMAGE=node:22.23.5-alpine3.25
+ARG NGINX_IMAGE=nginx:1.31.9-alpine3.24
+
+FROM ${NODE_IMAGE} AS builder
 
 WORKDIR /workspace
 
@@ -11,7 +14,7 @@ RUN npm ci --workspace apps/frontend --include-workspace-root=false
 COPY apps/frontend ./apps/frontend
 RUN npm run build --workspace apps/frontend
 
-FROM nginx:alpine
+FROM ${NGINX_IMAGE} AS runtime
 
 COPY --from=builder /workspace/apps/frontend/dist /usr/share/nginx/html
 COPY infrastructure/docker/default.conf /etc/nginx/conf.d/default.conf

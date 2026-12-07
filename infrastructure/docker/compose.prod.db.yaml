@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: ${AAUD_POSTGRES_IMAGE:-postgres:16.16-alpine3.24}
+    environment:
+      POSTGRES_DB: ${AAUD_POSTGRES_DB:?Set AAUD_POSTGRES_DB}
+      POSTGRES_USER: ${AAUD_POSTGRES_USER:?Set AAUD_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${AAUD_POSTGRES_PASSWORD:?Set AAUD_POSTGRES_PASSWORD}
+    volumes:
+      - production_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    stop_grace_period: 1m
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "7"
+    networks: [app]
+
+  backend:
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  migrate:
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  production_postgres_data:

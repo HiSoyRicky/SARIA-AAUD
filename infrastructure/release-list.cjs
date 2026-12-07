@@ -22,9 +22,10 @@ function main() {
     throw new Error('El release activo no está dentro de releases: ' + active);
   }
 
-  const items = fs.readdirSync(releases, { withFileTypes: true })
-    .filter(entry => entry.isDirectory())
-    .map(entry => {
+  const items = fs
+    .readdirSync(releases, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => {
       const full = path.join(releases, entry.name);
       const real = fs.realpathSync(full);
       if (path.dirname(real) !== releasesReal) {
@@ -37,12 +38,12 @@ function main() {
         active: real === active,
         commit_short: match ? match[1] : null,
         created_at: stat.birthtime.toISOString(),
-        path: full
+        path: full,
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  if (!items.some(item => item.active)) throw new Error('No se encontró el release activo');
+  if (!items.some((item) => item.active)) throw new Error('No se encontró el release activo');
   if (process.argv.includes('--json')) {
     console.log(JSON.stringify({ root, active, count: items.length, releases: items }, null, 2));
     return;
@@ -51,10 +52,18 @@ function main() {
   console.log('Activo: ' + active);
   console.log('Total: ' + items.length);
   for (const item of items) {
-    console.log((item.active ? '[ACTIVO] ' : '[       ] ') + item.name +
-      (item.commit_short ? '  commit=' + item.commit_short : '  commit=desconocido'));
+    console.log(
+      (item.active ? '[ACTIVO] ' : '[       ] ') +
+        item.name +
+        (item.commit_short ? '  commit=' + item.commit_short : '  commit=desconocido')
+    );
   }
   console.log('No se ha modificado ni eliminado ningún archivo.');
 }
 
-try { main(); } catch (error) { console.error('[release-list] ' + error.message); process.exitCode = 1; }
+try {
+  main();
+} catch (error) {
+  console.error('[release-list] ' + error.message);
+  process.exitCode = 1;
+}

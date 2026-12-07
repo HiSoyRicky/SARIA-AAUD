@@ -22,6 +22,31 @@ Su nombre SARIA se debe a Sistema de Administración de Recursos Institucionales
 
 ---
 
+## Desarrollo local con Docker (recomendado)
+
+El flujo principal de desarrollo usa Docker Compose; Node.js y PostgreSQL no necesitan instalarse en el equipo. En Linux o WSL2, instala Docker Engine/Compose y GNU Make. Desde PowerShell se pueden ejecutar los mismos comandos `docker compose` mostrados en la guía, sin Make.
+
+```bash
+cp .env.development.example .env.development
+make dev
+```
+
+En el primer inicio, `make dev` crea la base `aaud_dev`, aplica las migraciones Prisma pendientes y luego inicia Vite, Node/Nodemon y el servidor de archivos local. Abre <http://localhost:5173>. El API se publica solo en `127.0.0.1:3000`; PostgreSQL no publica un puerto. Los cambios del código se reflejan mediante recarga automática.
+
+Comandos diarios:
+
+```bash
+make status
+make logs SERVICE=backend
+make migrate
+make test
+make stop
+```
+
+La base persistente de desarrollo y `.local/dev-files/` son independientes de staging y producción. No copies credenciales ni datos institucionales a `.env.development`.
+
+La guía operativa con instalación, staging, producción, CI, respaldos, restauración y migración de servidor está en [docs/docker/OPERATIONS.md](docs/docker/OPERATIONS.md). Conservamos la instalación manual debajo como alternativa durante la transición.
+
 # Instalación
 
 ## 1. Clonar el repositorio

@@ -9,6 +9,7 @@ import { defineConfig } from 'vite';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const API_URL = process.env.VITE_API_URL || 'http://localhost:3000';
+const FILES_URL = process.env.VITE_FILES_URL || API_URL;
 const { version: appVersion } = JSON.parse(
   readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8')
 );
@@ -40,7 +41,11 @@ export default defineConfig({
         ws: true,
       },
       '/uploads': {
-        target: API_URL,
+        target: FILES_URL,
+        changeOrigin: true,
+      },
+      '/fotos_personal': {
+        target: FILES_URL,
         changeOrigin: true,
         secure: false,
       },

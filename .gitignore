@@ -5,6 +5,7 @@
 .env
 .env.*
 !.env.example
+!.env.*.example
 
 # Local agent and assistant configuration
 AGENTS.md
@@ -44,6 +45,9 @@ libquery_engine*
 # Uploads
 apps/backend/public/uploads/
 apps/backend/public/fotos_personal
+.local/
+backups/
+*.dump
 
 # Tests
 coverage/

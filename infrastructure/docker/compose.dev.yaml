@@ -1,0 +1,131 @@
+name: aaud-dev
+
+services:
+  postgres:
+    image: postgres:16.16-alpine3.24
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-aaud_dev}
+      POSTGRES_USER: ${POSTGRES_USER:-aaud_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Copy .env.development.example to .env.development}
+    volumes:
+      - dev_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+    networks: [dev]
+
+  backend:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.dev
+      target: development
+    command: ["npm", "run", "dev", "--workspace=apps/backend", "--", "--legacy-watch"]
+    env_file:
+      - ../../.env.development
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-aaud_dev}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aaud_dev}?schema=public
+      TRUST_PROXY_HOPS: 1
+    volumes:
+      - ../..:/workspace
+      - backend_node_modules:/workspace/node_modules
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
+      start_period: 120s
+    init: true
+    restart: unless-stopped
+    networks: [dev]
+
+  migrate:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.dev
+      target: development
+    profiles: [maintenance]
+    command: ["npm", "run", "prisma:deploy"]
+    env_file:
+      - ../../.env.development
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://${POSTGRES_USER:-aaud_dev}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aaud_dev}?schema=public
+    volumes:
+      - ../..:/workspace
+      - backend_node_modules:/workspace/node_modules
+    depends_on:
+      postgres:
+        condition: service_healthy
+    init: true
+    restart: "no"
+    networks: [dev]
+
+  frontend:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.dev
+      target: development
+    command: ["npm", "run", "dev", "--workspace=apps/frontend", "--", "--host", "0.0.0.0"]
+    environment:
+      VITE_API_URL: http://backend:3000
+      VITE_FILES_URL: http://files:8081
+      CHOKIDAR_USEPOLLING: "true"
+    volumes:
+      - ../..:/workspace
+      - frontend_node_modules:/workspace/node_modules
+    ports:
+      - "127.0.0.1:5173:5173"
+    depends_on:
+      backend:
+        condition: service_healthy
+      files:
+        condition: service_healthy
+    init: true
+    restart: unless-stopped
+    networks: [dev]
+
+  files:
+    image: nginx:1.31.9-alpine3.24
+    user: "101:101"
+    volumes:
+      - ./files-nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../../.local/dev-files/uploads:/srv/aaud-files/uploads:ro
+      - ../../.local/dev-files/fotos_personal:/srv/aaud-files/fotos_personal:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8081/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks: [dev]
+
+  db-tools:
+    image: ${AAUD_POSTGRES_TOOLS_IMAGE:-postgres:16.16-alpine3.24}
+    profiles: [tools]
+    env_file:
+      - ../../.env.development
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [dev]
+
+volumes:
+  dev_postgres_data:
+  backend_node_modules:
+  frontend_node_modules:
+
+networks:
+  dev:
+    driver: bridge

@@ -1,0 +1,267 @@
+name: Docker validation and controlled publishing
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      publish_images:
+        description: Publish versioned images to GHCR after every validation passes
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Lint, unit tests and frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run prisma:validate
+      - run: npm run check
+
+  postgres-integration:
+    name: PostgreSQL integration tests (disposable aaud_test)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.16-alpine3.24
+        env:
+          POSTGRES_DB: aaud_test
+          POSTGRES_USER: aaud_test
+          POSTGRES_PASSWORD: aaud-test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aaud_test -d aaud_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://aaud_test:aaud-test-only@127.0.0.1:5432/aaud_test?schema=public
+      AAUD_TEST_DATABASE_URL: postgresql://aaud_test:aaud-test-only@127.0.0.1:5432/aaud_test?schema=public
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run prisma:deploy
+      - run: npm run test:postgres --workspace=apps/backend
+
+  docker-validation:
+    name: Compose validation, image builds and vulnerability scans
+    runs-on: ubuntu-latest
+    needs: [validate, postgres-integration]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v4.4.1
+      - name: Validate every Compose topology with synthetic values
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cp .env.development.example .env.development
+          cp infrastructure/docker/.env.prod.example infrastructure/docker/.env.prod
+          cp infrastructure/docker/.env.staging.example infrastructure/docker/.env.staging
+          mkdir -p "$RUNNER_TEMP/prod-files/uploads" "$RUNNER_TEMP/prod-files/fotos_personal"
+          mkdir -p "$RUNNER_TEMP/staging-files/uploads" "$RUNNER_TEMP/staging-files/fotos_personal"
+          printf 'JWT_SECRET=synthetic-ci-only-secret-with-more-than-32-bytes\nDATABASE_URL=postgresql://test:test@127.0.0.1:5432/aaud_test?schema=public\n' > "$RUNNER_TEMP/runtime.env"
+          chmod 600 "$RUNNER_TEMP/runtime.env"
+          docker compose --env-file .env.development --project-name aaud-ci-dev -f infrastructure/docker/compose.dev.yaml config --quiet
+          docker compose --project-name aaud-ci-test -f infrastructure/docker/compose.integration.yaml config --quiet
+          AAUD_RUNTIME_ENV_FILE="$RUNNER_TEMP/runtime.env" AAUD_FILES_DIR="$RUNNER_TEMP/prod-files" docker compose --env-file infrastructure/docker/.env.prod --project-name aaud-ci-prod -f infrastructure/docker/compose.prod.yaml config --quiet
+          AAUD_RUNTIME_ENV_FILE="$RUNNER_TEMP/runtime.env" AAUD_FILES_DIR="$RUNNER_TEMP/prod-files" docker compose --env-file infrastructure/docker/.env.prod --project-name aaud-ci-prod-internal -f infrastructure/docker/compose.prod.yaml -f infrastructure/docker/compose.prod.db.yaml config --quiet
+          AAUD_RUNTIME_ENV_FILE="$RUNNER_TEMP/runtime.env" AAUD_FILES_DIR="$RUNNER_TEMP/staging-files" docker compose --env-file infrastructure/docker/.env.staging --project-name aaud-ci-staging -f infrastructure/docker/compose.prod.yaml -f infrastructure/docker/compose.staging.yaml config --quiet
+          AAUD_RESTORE_BACKUP_DIR="$RUNNER_TEMP" AAUD_RESTORE_FILES_DIR="$RUNNER_TEMP/staging-files" AAUD_RESTORE_JWT_SECRET=synthetic-ci-only-secret-with-more-than-32-bytes docker compose --env-file /dev/null --project-name aaud-ci-restore -f infrastructure/docker/compose.restore.yaml config --quiet
+      - name: Start dev stack and verify migration, health and persistent data
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          compose=(docker compose --env-file .env.development --project-name "aaud-ci-runtime-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --file infrastructure/docker/compose.dev.yaml)
+          restore_project=''
+          restore_env_file=''
+          restore_root=''
+          cleanup() {
+            if [[ -n "$restore_project" && -f "$restore_env_file" ]]; then
+              docker compose --env-file "$restore_env_file" --project-name "$restore_project" --file infrastructure/docker/compose.restore.yaml down >/dev/null 2>&1 || true
+            fi
+            "${compose[@]}" down >/dev/null 2>&1 || true
+            if [[ -n "$restore_root" ]]; then rm -rf -- "$restore_root"; fi
+          }
+          trap cleanup EXIT
+          mkdir -p .local/dev-files/uploads .local/dev-files/fotos_personal
+          printf 'synthetic-docker-smoke\n' > .local/dev-files/uploads/docker-ci-probe.txt
+          "${compose[@]}" up -d postgres
+          "${compose[@]}" --profile maintenance run --build --rm migrate
+          "${compose[@]}" up --build -d backend frontend files
+          for attempt in $(seq 1 120); do
+            if curl --fail --silent http://127.0.0.1:3000/health >/dev/null && curl --fail --silent http://127.0.0.1:5173/ >/dev/null; then break; fi
+            if [[ "$attempt" == 120 ]]; then "${compose[@]}" ps; "${compose[@]}" logs --tail=100; exit 1; fi
+            sleep 2
+          done
+          curl --fail --silent http://127.0.0.1:5173/uploads/docker-ci-probe.txt | grep -Fx 'synthetic-docker-smoke'
+          "${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U aaud_dev -d aaud_dev -c 'CREATE TABLE docker_persistence_probe (id integer PRIMARY KEY); INSERT INTO docker_persistence_probe VALUES (1)'
+          "${compose[@]}" up -d --force-recreate --wait --wait-timeout 90 postgres files
+          [[ "$("${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U aaud_dev -d aaud_dev -tAc 'SELECT count(*) FROM docker_persistence_probe' | tr -d '[:space:]')" == 1 ]]
+          curl --fail --silent http://127.0.0.1:5173/uploads/docker-ci-probe.txt | grep -Fx 'synthetic-docker-smoke'
+          mkdir -p "$RUNNER_TEMP/aaud-backups"
+          AAUD_DEV_PROJECT="aaud-ci-runtime-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" AAUD_BACKUP_DIR="$RUNNER_TEMP/aaud-backups" bash infrastructure/docker/backup.sh dev
+          backup_path="$(find "$RUNNER_TEMP/aaud-backups" -mindepth 1 -maxdepth 1 -type d -name 'aaud-dev-*' -print -quit)"
+          [[ -n "$backup_path" ]]
+          restore_output="$(bash infrastructure/docker/restore.sh "$backup_path")"
+          printf '%s\n' "$restore_output"
+          restore_project="$(sed -n 's/^Restauración aislada lista\. Proyecto: //p' <<< "$restore_output")"
+          restore_env_file="$(sed -n 's/^Config privada de esta restauración: //p' <<< "$restore_output")"
+          restore_files="$(sed -n 's/^Directorio de archivos: //p' <<< "$restore_output")"
+          [[ -n "$restore_project" && -f "$restore_env_file" && -d "$restore_files" ]]
+          restore_root="$(dirname "$restore_env_file")"
+          restore_compose=(docker compose --env-file "$restore_env_file" --project-name "$restore_project" --file infrastructure/docker/compose.restore.yaml)
+          [[ "$("${restore_compose[@]}" exec -T restore-db psql -v ON_ERROR_STOP=1 -U aaud_restore -d aaud_restore -tAc 'SELECT count(*) FROM docker_persistence_probe' | tr -d '[:space:]')" == 1 ]]
+          [[ "$(cat "$restore_files/uploads/docker-ci-probe.txt")" == synthetic-docker-smoke ]]
+      - name: Build backend, migration and frontend images locally
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: apps/backend/Dockerfile
+          target: runtime
+          tags: saria-aaud-backend:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: apps/backend/Dockerfile
+          target: migrate
+          tags: saria-aaud-migrate:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: apps/frontend/Dockerfile
+          target: runtime
+          tags: saria-aaud-frontend:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Scan backend image
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: saria-aaud-backend:ci
+          format: table
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Scan Prisma migration image
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: saria-aaud-migrate:ci
+          format: table
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Scan frontend image
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: saria-aaud-frontend:ci
+          format: table
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+  publish-images:
+    name: Manual publication to GHCR (never deploys)
+    runs-on: ubuntu-latest
+    needs: [validate, postgres-integration, docker-validation]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_images == true && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: backend-meta
+        uses: docker/metadata-action@v6.1.0
+        with:
+          images: ghcr.io/hisoyricky/saria-aaud-backend
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=ref,event=tag
+      - uses: docker/build-push-action@v7.4.0
+        id: backend
+        with:
+          context: .
+          file: apps/backend/Dockerfile
+          target: runtime
+          push: true
+          tags: ${{ steps.backend-meta.outputs.tags }}
+          labels: ${{ steps.backend-meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - id: migration-meta
+        uses: docker/metadata-action@v6.1.0
+        with:
+          images: ghcr.io/hisoyricky/saria-aaud-migrate
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=ref,event=tag
+      - uses: docker/build-push-action@v7.4.0
+        id: migration
+        with:
+          context: .
+          file: apps/backend/Dockerfile
+          target: migrate
+          push: true
+          tags: ${{ steps.migration-meta.outputs.tags }}
+          labels: ${{ steps.migration-meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - id: frontend-meta
+        uses: docker/metadata-action@v6.1.0
+        with:
+          images: ghcr.io/hisoyricky/saria-aaud-frontend
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=ref,event=tag
+      - uses: docker/build-push-action@v7.4.0
+        id: frontend
+        with:
+          context: .
+          file: apps/frontend/Dockerfile
+          target: runtime
+          push: true
+          tags: ${{ steps.frontend-meta.outputs.tags }}
+          labels: ${{ steps.frontend-meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Record immutable digests for operator review
+        run: |
+          {
+            echo '### GHCR publication complete';
+            echo '';
+            echo "- Backend: `${{ steps.backend.outputs.digest }}`";
+            echo "- Migration: `${{ steps.migration.outputs.digest }}`";
+            echo "- Frontend: `${{ steps.frontend.outputs.digest }}`";
+            echo '';
+            echo 'No deployment was performed. Store these digest references in the protected environment configuration after review.';
+          } >> "$GITHUB_STEP_SUMMARY"

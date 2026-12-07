@@ -1,0 +1,109 @@
+name: aaud-prod
+
+services:
+  backend:
+    image: ${AAUD_BACKEND_IMAGE:?Set AAUD_BACKEND_IMAGE to a GHCR image digest}
+    env_file:
+      - ${AAUD_RUNTIME_ENV_FILE:?Set AAUD_RUNTIME_ENV_FILE to the protected runtime env file}
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+    expose: ["3000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 8
+      start_period: 180s
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: ${AAUD_BACKEND_PIDS_LIMIT:-256}
+    cpus: ${AAUD_BACKEND_CPUS:-1.0}
+    mem_limit: ${AAUD_BACKEND_MEMORY:-1g}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    networks: [app]
+
+  frontend:
+    image: ${AAUD_FRONTEND_IMAGE:?Set AAUD_FRONTEND_IMAGE to a GHCR image digest}
+    ports:
+      - "${AAUD_HTTP_BIND_ADDRESS:-127.0.0.1}:${AAUD_HTTP_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${AAUD_FILES_DIR:?Set AAUD_FILES_DIR after confirming the server paths}/uploads
+        target: /usr/share/nginx/html/uploads
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AAUD_FILES_DIR:?Set AAUD_FILES_DIR after confirming the server paths}/fotos_personal
+        target: /usr/share/nginx/html/fotos_personal
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 8
+      start_period: 10s
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m
+      - /var/cache/nginx:rw,nosuid,nodev,noexec,size=32m
+      - /var/run:rw,nosuid,nodev,noexec,size=4m
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: ${AAUD_FRONTEND_PIDS_LIMIT:-128}
+    cpus: ${AAUD_FRONTEND_CPUS:-1.0}
+    mem_limit: ${AAUD_FRONTEND_MEMORY:-256m}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    networks: [app]
+
+  migrate:
+    image: ${AAUD_MIGRATION_IMAGE:?Set AAUD_MIGRATION_IMAGE to a GHCR image digest}
+    profiles: [maintenance]
+    env_file:
+      - ${AAUD_RUNTIME_ENV_FILE:?Set AAUD_RUNTIME_ENV_FILE to the protected runtime env file}
+    environment:
+      NODE_ENV: production
+    restart: "no"
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks: [app]
+
+  db-tools:
+    image: ${AAUD_POSTGRES_TOOLS_IMAGE:-postgres:16.16-alpine3.24}
+    profiles: [tools]
+    env_file:
+      - ${AAUD_RUNTIME_ENV_FILE:?Set AAUD_RUNTIME_ENV_FILE to the protected runtime env file}
+    restart: "no"
+    networks: [app]
+
+networks:
+  app:
+    driver: bridge

@@ -1,0 +1,47 @@
+name: aaud-staging
+
+services:
+  postgres:
+    image: ${AAUD_POSTGRES_IMAGE:-postgres:16.16-alpine3.24}
+    environment:
+      POSTGRES_DB: aaud_staging
+      POSTGRES_USER: ${AAUD_STAGING_DB_USER:?Set a staging-only database user}
+      POSTGRES_PASSWORD: ${AAUD_STAGING_DB_PASSWORD:?Set a unique staging-only password}
+    volumes:
+      - staging_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    networks: [app]
+
+  backend:
+    environment:
+      DATABASE_URL: postgresql://${AAUD_STAGING_DB_USER:?Set AAUD_STAGING_DB_USER}:${AAUD_STAGING_DB_PASSWORD:?Set AAUD_STAGING_DB_PASSWORD}@postgres:5432/aaud_staging?schema=public
+      FRONTEND_BASE_URL: ${AAUD_STAGING_URL:?Set a private HTTPS staging URL}
+      API_PUBLIC_URL: ${AAUD_STAGING_URL:?Set a private HTTPS staging URL}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  migrate:
+    environment:
+      DATABASE_URL: postgresql://${AAUD_STAGING_DB_USER:?Set AAUD_STAGING_DB_USER}:${AAUD_STAGING_DB_PASSWORD:?Set AAUD_STAGING_DB_PASSWORD}@postgres:5432/aaud_staging?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  db-tools:
+    environment:
+      DATABASE_URL: postgresql://${AAUD_STAGING_DB_USER:?Set AAUD_STAGING_DB_USER}:${AAUD_STAGING_DB_PASSWORD:?Set AAUD_STAGING_DB_PASSWORD}@postgres:5432/aaud_staging?schema=public
+
+volumes:
+  staging_postgres_data:
