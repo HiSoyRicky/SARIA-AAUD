@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DATABASE_URL: postgresql://aaud_test:aaud-test-only@127.0.0.1:5432/aaud_test?schema=public
+      JWT_SECRET: aaud-test-only-secret-not-for-any-other-environment-0001
       NODE_ENV: test
     steps:
       - uses: actions/checkout@v6
@@ -31,6 +32,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Generate Prisma Client before tests
+        run: npm run prisma:generate
       - run: npm run prisma:validate
       - run: npm run check
 
