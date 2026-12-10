@@ -146,10 +146,11 @@ jobs:
           smoke_root="$(mktemp -d "$RUNNER_TEMP/${project}.XXXXXXXX")"
           trap 'rm -rf -- "$smoke_root"' EXIT
           compose_override="$smoke_root/compose.yaml"
+          workspace_dir="$smoke_root/workspace"
           backend_watch="$smoke_root/backend-watch"
           files_dir="$smoke_root/files"
-          entrypoint=apps/frontend/src/main.jsx
-          entrypoint_backup="$smoke_root/main.jsx.original"
+          entrypoint="$workspace_dir/apps/frontend/src/main.jsx"
+          runtime_env_file="$smoke_root/runtime.env"
           local_dir_preexisting=0
           restores_dir_preexisting=0
           [[ ! -d .local ]] || local_dir_preexisting=1
@@ -177,10 +178,39 @@ jobs:
           else
             : > "$restore_root_baseline"
           fi
-          compose=(docker compose --env-file .env.development --project-name "$project" --file infrastructure/docker/compose.dev.yaml --file "$compose_override")
+          mkdir -p "$workspace_dir"
+          git ls-files -z | tar --null --exclude='.env' --exclude='.env.*' --exclude='*/.env' --exclude='*/.env.*' \
+            --create --file=- --files-from=- | tar --extract --file=- --directory "$workspace_dir"
+          dotenv_path="$(find "$workspace_dir" \( -name '.env' -o -name '.env.*' \) -print -quit)"
+          [[ -z "$dotenv_path" ]] || {
+            echo 'La copia temporal del repositorio contiene un archivo .env; se cancela sin iniciar contenedores.' >&2
+            exit 1
+          }
+          cat > "$runtime_env_file" <<'ENV'
+          POSTGRES_DB=aaud_dev
+          POSTGRES_USER=aaud_dev
+          POSTGRES_PASSWORD=aaud-ci-only-change-me
+          DATABASE_URL=postgresql://aaud_dev:aaud-ci-only-change-me@postgres:5432/aaud_dev?schema=public
+          NODE_ENV=development
+          HOST=0.0.0.0
+          PORT=3000
+          JWT_SECRET=synthetic-ci-only-secret-with-more-than-32-bytes
+          TRUST_PROXY_HOPS=1
+          MAIL_HOST=127.0.0.1
+          MAIL_PORT=1
+          MAIL_USER=
+          MAIL_PASS=
+          ENV
+          chmod 600 "$runtime_env_file"
+          compose=(docker compose --env-file "$runtime_env_file" --project-name "$project" --file infrastructure/docker/compose.dev.yaml --file "$compose_override")
           cleanup() {
             local exit_code=$?
             trap - EXIT
+            if (( exit_code != 0 )); then
+              echo "Falló la validación del stack sintético $project; estado de los servicios y últimos registros:" >&2
+              "${compose[@]}" ps >&2 || true
+              "${compose[@]}" logs --no-color --tail=80 backend frontend postgres files >&2 || true
+            fi
             if [[ -z "$restore_project" && -d .local/restores ]]; then
               while IFS= read -r candidate; do
                 [[ "$candidate" =~ ^aaud-restore-[0-9]{8}t[0-9]{6}z-[0-9]+$ ]] || continue
@@ -216,7 +246,6 @@ jobs:
             fi
             if (( restores_dir_preexisting == 0 )); then rmdir .local/restores 2>/dev/null || true; fi
             if (( local_dir_preexisting == 0 )); then rmdir .local 2>/dev/null || true; fi
-            if [[ -f "$entrypoint_backup" ]]; then cp -- "$entrypoint_backup" "$entrypoint"; fi
             rm -rf -- "$smoke_root"
             exit "$exit_code"
           }
@@ -241,22 +270,43 @@ jobs:
           read -r backend_port frontend_port < "$smoke_root/ports"
           [[ "$backend_port" =~ ^[0-9]+$ && "$frontend_port" =~ ^[0-9]+$ && "$backend_port" != "$frontend_port" ]]
           mkdir -p "$backend_watch" "$files_dir/uploads" "$files_dir/fotos_personal" "$smoke_root/backups"
-          printf 'backend-watch-v1\n' > "$backend_watch/probe.txt"
+          printf "globalThis.__aaudCiWatchProbe = 'backend-watch-v1';\n" > "$backend_watch/probe.js"
           printf 'synthetic-docker-smoke\n' > "$files_dir/uploads/docker-ci-probe.txt"
-          cp -- "$entrypoint" "$entrypoint_backup"
           cat > "$compose_override" <<EOF
           services:
             backend:
+              env_file: !override
+                - "${runtime_env_file}"
               command: !override ["npm", "run", "dev", "--workspace=apps/backend", "--", "--legacy-watch", "--watch", "/tmp/aaud-ci-watch"]
               ports: !override
                 - "127.0.0.1:${backend_port}:3000"
-              volumes:
+              volumes: !override
+                - type: bind
+                  source: "${workspace_dir}"
+                  target: /workspace
+                - backend_node_modules:/workspace/node_modules
                 - type: bind
                   source: "${backend_watch}"
                   target: /tmp/aaud-ci-watch
             frontend:
               ports: !override
                 - "127.0.0.1:${frontend_port}:5173"
+              volumes: !override
+                - type: bind
+                  source: "${workspace_dir}"
+                  target: /workspace
+                - frontend_node_modules:/workspace/node_modules
+            migrate:
+              env_file: !override
+                - "${runtime_env_file}"
+              volumes: !override
+                - type: bind
+                  source: "${workspace_dir}"
+                  target: /workspace
+                - backend_node_modules:/workspace/node_modules
+            db-tools:
+              env_file: !override
+                - "${runtime_env_file}"
             files:
               volumes: !override
                 - type: bind
@@ -272,44 +322,121 @@ jobs:
                   target: /srv/aaud-files/fotos_personal
                   read_only: true
           EOF
+          "${compose[@]}" config --quiet
           docker buildx build --load --file infrastructure/docker/Dockerfile.dev --target development \
             --tag saria-aaud-dev:local .
           "${compose[@]}" up -d postgres
           "${compose[@]}" --profile maintenance run --rm migrate
           "${compose[@]}" up --no-build -d backend frontend files
+          backend_watch_ready=0
           for attempt in $(seq 1 120); do
-            if curl --fail --silent "http://127.0.0.1:$backend_port/health" >/dev/null && curl --fail --silent "http://127.0.0.1:$frontend_port/" >/dev/null; then break; fi
-            if [[ "$attempt" == 120 ]]; then "${compose[@]}" ps; "${compose[@]}" logs --tail=100; exit 1; fi
+            backend_status="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$backend_port/health" || true)"
+            frontend_status="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$frontend_port/" || true)"
+            backend_logs="$("${compose[@]}" logs --no-color backend 2>/dev/null || true)"
+            if grep -Fq '[nodemon] watching path(s):' <<< "$backend_logs" \
+              && grep -Fq 'aaud-ci-watch' <<< "$backend_logs" \
+              && grep -Fq '[nodemon] watching extensions: js,mjs,cjs,json' <<< "$backend_logs" \
+              && grep -Fq '[nodemon] starting' <<< "$backend_logs"; then
+              backend_watch_ready=1
+            fi
+            if [[ "$backend_status" == 200 && "$frontend_status" == 200 && "$backend_watch_ready" == 1 ]]; then break; fi
+            if [[ "$attempt" == 120 ]]; then
+              echo "El stack no quedó listo (health backend=$backend_status, frontend=$frontend_status, vigilancia Nodemon=$backend_watch_ready)." >&2
+              "${compose[@]}" ps
+              "${compose[@]}" logs --no-color --tail=100 backend frontend postgres files
+              exit 1
+            fi
             sleep 2
           done
           curl --fail --silent "http://127.0.0.1:$frontend_port/uploads/docker-ci-probe.txt" | grep -Fx 'synthetic-docker-smoke'
           [[ "$("${compose[@]}" exec -T files id -u)" == 101 ]]
           "${compose[@]}" exec -T files nginx -t
           "${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U aaud_dev -d aaud_dev -c 'CREATE TABLE docker_persistence_probe (id integer PRIMARY KEY); INSERT INTO docker_persistence_probe VALUES (1)'
+          backend_logs="$("${compose[@]}" logs --no-color backend 2>/dev/null || true)"
+          frontend_logs="$("${compose[@]}" logs --no-color frontend 2>/dev/null || true)"
+          backend_start_count_before="$(grep -Fc '[nodemon] starting' <<< "$backend_logs" || true)"
+          frontend_hmr_count_before="$(grep -Ec '\[vite\] \((client|server)\) (page reload|hmr update).*src/main\.jsx' <<< "$frontend_logs" || true)"
+          [[ "$backend_start_count_before" =~ ^[0-9]+$ && "$backend_start_count_before" -gt 0 ]] || {
+            echo 'Nodemon indicó vigilancia, pero no hay evidencia del arranque inicial del backend.' >&2
+            "${compose[@]}" logs --no-color --tail=100 backend
+            exit 1
+          }
+          backend_pid_before="$("${compose[@]}" exec -T backend node -e '
+            const fs = require("node:fs");
+            const currentPid = String(process.pid);
+            const pids = fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && pid !== currentPid).filter((pid) => {
+              try {
+                const args = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+                return args[1] === "src/Server.js" || args[1]?.endsWith("/src/Server.js");
+              } catch { return false; }
+            });
+            if (pids.length !== 1) process.exit(1);
+            process.stdout.write(pids[0]);
+          ')" || {
+            echo 'No se pudo identificar exactamente un proceso Server.js antes de la prueba.' >&2
+            "${compose[@]}" logs --no-color --tail=100 backend
+            exit 1
+          }
+          [[ "$backend_pid_before" =~ ^[0-9]+$ ]] || { echo "PID inicial del backend inválido: $backend_pid_before" >&2; exit 1; }
+          curl --fail --silent "http://127.0.0.1:$frontend_port/src/main.jsx" >/dev/null
+          printf "globalThis.__aaudCiWatchProbe = 'backend-watch-v2';\n" > "$backend_watch/probe.js"
           printf '\n// Hot reload probe %s\n' "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$entrypoint"
-          printf 'backend-watch-v2\n' > "$backend_watch/probe.txt"
           backend_reloaded=0
           frontend_reloaded=0
+          backend_pid_after=''
           for attempt in $(seq 1 90); do
             backend_logs="$("${compose[@]}" logs --no-color backend 2>/dev/null || true)"
             frontend_logs="$("${compose[@]}" logs --no-color frontend 2>/dev/null || true)"
-            if grep -Fq '[nodemon] restarting due to changes...' <<< "$backend_logs"; then backend_reloaded=1; fi
-            if grep -Eq '\[vite\] \((client|server)\) (page reload|hmr update).*src/main\.jsx' <<< "$frontend_logs"; then frontend_reloaded=1; fi
+            backend_start_count_after="$(grep -Fc '[nodemon] starting' <<< "$backend_logs" || true)"
+            frontend_hmr_count_after="$(grep -Ec '\[vite\] \((client|server)\) (page reload|hmr update).*src/main\.jsx' <<< "$frontend_logs" || true)"
+            if grep -Fq '[nodemon] restarting due to changes...' <<< "$backend_logs" \
+              && [[ "$backend_start_count_after" =~ ^[0-9]+$ && "$backend_start_count_after" -gt "$backend_start_count_before" ]]; then
+              backend_pid_after="$("${compose[@]}" exec -T backend node -e '
+                const fs = require("node:fs");
+                const currentPid = String(process.pid);
+                const pids = fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && pid !== currentPid).filter((pid) => {
+                  try {
+                    const args = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+                    return args[1] === "src/Server.js" || args[1]?.endsWith("/src/Server.js");
+                  } catch { return false; }
+                });
+                if (pids.length === 1) process.stdout.write(pids[0]);
+              ' 2>/dev/null || true)"
+              if [[ "$backend_pid_after" =~ ^[0-9]+$ && "$backend_pid_after" != "$backend_pid_before" ]]; then backend_reloaded=1; fi
+            fi
+            if [[ "$frontend_hmr_count_after" =~ ^[0-9]+$ && "$frontend_hmr_count_after" -gt "$frontend_hmr_count_before" ]]; then frontend_reloaded=1; fi
             if (( backend_reloaded == 1 && frontend_reloaded == 1 )); then break; fi
             sleep 1
           done
-          [[ "$backend_reloaded" == 1 ]] || { "${compose[@]}" logs --tail=100 backend; echo 'Nodemon no detectó el archivo sintético.' >&2; exit 1; }
-          [[ "$frontend_reloaded" == 1 ]] || { "${compose[@]}" logs --tail=100 frontend; echo 'Vite no registró la recarga HMR de main.jsx.' >&2; exit 1; }
+          [[ "$backend_reloaded" == 1 ]] || {
+            echo "Nodemon no reinició el proceso: PID anterior=$backend_pid_before, PID posterior=${backend_pid_after:-sin proceso nuevo}; arranques antes=$backend_start_count_before, después=${backend_start_count_after:-0}." >&2
+            "${compose[@]}" logs --no-color --tail=100 backend
+            exit 1
+          }
+          [[ "$frontend_reloaded" == 1 ]] || {
+            echo "Vite no generó un nuevo evento HMR para main.jsx (eventos antes=$frontend_hmr_count_before, después=${frontend_hmr_count_after:-0})." >&2
+            "${compose[@]}" logs --no-color --tail=100 frontend
+            exit 1
+          }
           for attempt in $(seq 1 60); do
-            if curl --fail --silent "http://127.0.0.1:$backend_port/health" >/dev/null; then break; fi
-            if [[ "$attempt" == 60 ]]; then "${compose[@]}" logs --tail=100 backend; exit 1; fi
+            backend_status="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$backend_port/health" || true)"
+            if [[ "$backend_status" == 200 ]]; then break; fi
+            if [[ "$attempt" == 60 ]]; then
+              echo "El backend reinició (PID $backend_pid_before -> $backend_pid_after), pero /health no recuperó HTTP 200 (estado=$backend_status)." >&2
+              "${compose[@]}" logs --no-color --tail=100 backend
+              exit 1
+            fi
             sleep 1
           done
-          [[ "$(curl --fail --silent -o /dev/null -w '%{http_code}' "http://127.0.0.1:$frontend_port/src/main.jsx")" == 200 ]]
+          [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$frontend_port/src/main.jsx" || true)" == 200 ]] || {
+            echo 'Vite registró HMR, pero no pudo servir main.jsx con HTTP 200 después de la recarga.' >&2
+            "${compose[@]}" logs --no-color --tail=100 frontend
+            exit 1
+          }
           "${compose[@]}" up -d --force-recreate --wait --wait-timeout 90 postgres files
           [[ "$("${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U aaud_dev -d aaud_dev -tAc 'SELECT count(*) FROM docker_persistence_probe' | tr -d '[:space:]')" == 1 ]]
           curl --fail --silent "http://127.0.0.1:$frontend_port/uploads/docker-ci-probe.txt" | grep -Fx 'synthetic-docker-smoke'
-          AAUD_DEV_PROJECT="$project" AAUD_DATA_DIR="$files_dir" AAUD_BACKUP_DIR="$smoke_root/backups" bash infrastructure/docker/backup.sh dev
+          AAUD_DEV_PROJECT="$project" AAUD_DEV_ENV_FILE="$runtime_env_file" AAUD_DEV_COMPOSE_OVERRIDE="$compose_override" AAUD_DATA_DIR="$files_dir" AAUD_BACKUP_DIR="$smoke_root/backups" bash infrastructure/docker/backup.sh dev
           backup_path="$(find "$smoke_root/backups" -mindepth 1 -maxdepth 1 -type d -name 'aaud-dev-*' -print -quit)"
           [[ -n "$backup_path" ]]
           restore_output="$(bash infrastructure/docker/restore.sh "$backup_path")"
@@ -328,6 +455,8 @@ jobs:
           restore_compose=(docker compose --env-file "$restore_env_file" --project-name "$restore_project" --file infrastructure/docker/compose.restore.yaml)
           [[ "$("${restore_compose[@]}" exec -T restore-db psql -v ON_ERROR_STOP=1 -U aaud_restore -d aaud_restore -tAc 'SELECT count(*) FROM docker_persistence_probe' | tr -d '[:space:]')" == 1 ]]
           [[ "$(cat "$restore_files/uploads/docker-ci-probe.txt")" == synthetic-docker-smoke ]]
+          printf 'Validación completa: migraciones, backend PID %s -> %s (/health HTTP 200), HMR de Vite (%s -> %s eventos), persistencia y respaldo/restauración aislados.\n' \
+            "$backend_pid_before" "$backend_pid_after" "$frontend_hmr_count_before" "$frontend_hmr_count_after"
       - name: Build backend, migration and frontend images locally
         uses: docker/build-push-action@v7.4.0
         with:
@@ -360,8 +489,41 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          frontend_user="$(docker image inspect --format '{{.Config.User}}' saria-aaud-frontend:ci)"
+          frontend_image=saria-aaud-frontend:ci
+          frontend_user="$(docker image inspect --format '{{.Config.User}}' "$frontend_image")"
           [[ "$frontend_user" == '101:101' ]] || { echo "La imagen frontend debe ejecutarse como 101:101; valor actual: ${frontend_user:-vacío}" >&2; exit 1; }
+          pid_owner="$(docker run --rm --entrypoint sh "$frontend_image" -c 'stat -c "%u:%g" /run/nginx.pid')"
+          [[ "$pid_owner" == '101:101' ]] || { echo "El PID de Nginx debe pertenecer a 101:101 en la imagen; valor actual: ${pid_owner:-vacío}" >&2; exit 1; }
+
+          container="saria-ci-frontend-runtime-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            status=$?
+            if (( status != 0 )) && docker inspect "$container" >/dev/null 2>&1; then
+              docker inspect "$container" --format 'Estado: {{.State.Status}}; código: {{.State.ExitCode}}; usuario: {{.Config.User}}' >&2 || true
+              docker logs "$container" >&2 || true
+            fi
+            docker rm -f "$container" >/dev/null 2>&1 || true
+            return "$status"
+          }
+          trap cleanup EXIT
+          docker run --detach --name "$container" --read-only \
+            --add-host backend:127.0.0.1 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
+            --tmpfs /var/cache/nginx:rw,nosuid,nodev,noexec,size=32m,uid=101,gid=101,mode=0755 \
+            --tmpfs /var/run:rw,nosuid,nodev,noexec,size=4m,uid=101,gid=101,mode=0755 \
+            "$frontend_image" >/dev/null
+          for attempt in {1..10}; do
+            if docker exec "$container" wget -q -O /dev/null http://127.0.0.1:8080/healthz; then
+              runtime_uid="$(docker exec "$container" id -u)"
+              [[ "$runtime_uid" == 101 ]] || { echo "Nginx debe ejecutarse con UID 101; valor actual: ${runtime_uid:-vacío}" >&2; exit 1; }
+              docker exec "$container" wget -q -O /dev/null http://127.0.0.1:8080/
+              echo 'Imagen frontend verificada: Nginx UID 101, filesystem de solo lectura y healthcheck HTTP 200.'
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'Nginx no respondió en /healthz después de iniciar con las opciones de runtime de producción.' >&2
+          exit 1
       - name: Check built image filesystems for dotenv files or secrets
         shell: bash
         run: |

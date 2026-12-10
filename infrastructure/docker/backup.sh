@@ -12,8 +12,20 @@ fi
 
 case "$ENVIRONMENT" in
   dev)
-    compose=(docker compose --env-file "$ROOT_DIR/.env.development" --project-name "${AAUD_DEV_PROJECT:-aaud-dev}" \
+    dev_env_file="${AAUD_DEV_ENV_FILE:-$ROOT_DIR/.env.development}"
+    if [[ ! -f "$dev_env_file" ]]; then
+      echo "No existe el archivo de entorno de desarrollo: $dev_env_file" >&2
+      exit 2
+    fi
+    compose=(docker compose --env-file "$(realpath -- "$dev_env_file")" --project-name "${AAUD_DEV_PROJECT:-aaud-dev}" \
       --file "$ROOT_DIR/infrastructure/docker/compose.dev.yaml")
+    if [[ -n "${AAUD_DEV_COMPOSE_OVERRIDE:-}" ]]; then
+      if [[ ! -f "$AAUD_DEV_COMPOSE_OVERRIDE" ]]; then
+        echo "No existe el override de Compose de desarrollo: $AAUD_DEV_COMPOSE_OVERRIDE" >&2
+        exit 2
+      fi
+      compose+=(--file "$(realpath -- "$AAUD_DEV_COMPOSE_OVERRIDE")")
+    fi
     default_data_dir="$ROOT_DIR/.local/dev-files"
     ;;
   staging)

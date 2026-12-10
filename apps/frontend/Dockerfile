@@ -20,9 +20,10 @@ COPY --from=builder /workspace/apps/frontend/dist /usr/share/nginx/html
 COPY infrastructure/docker/default.conf /etc/nginx/conf.d/default.conf
 
 # Nginx only serves static files and proxies requests; it does not need root.
-RUN mkdir -p /var/cache/nginx /var/run \
-    && touch /var/run/nginx.pid \
-    && chown -R 101:101 /var/cache/nginx /var/run /usr/share/nginx/html
+RUN mkdir -p /var/cache/nginx /run \
+    && touch /run/nginx.pid \
+    && chown -R 101:101 /var/cache/nginx /usr/share/nginx/html \
+    && chown 101:101 /run/nginx.pid
 
 USER 101:101
 
