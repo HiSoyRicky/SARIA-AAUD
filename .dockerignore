@@ -7,6 +7,9 @@ pnpm-lock.yaml
 # Configuración y credenciales del entorno
 .env
 .env.*
+**/.env
+**/.env.*
+.github
 
 # Builds del frontend
 dist

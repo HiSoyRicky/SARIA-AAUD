@@ -41,6 +41,10 @@ services:
       MAIL_PORT: 1
       INCIDENT_INTERNAL_RECIPIENTS: ""
       GIT_OPTIONAL_LOCKS: "0"
+      # The read-only Git bind mount keeps the host runner UID; trust only this test workspace.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /workspace
     volumes:
       - type: bind
         source: ../../.git

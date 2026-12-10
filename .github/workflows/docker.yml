@@ -362,12 +362,12 @@ jobs:
           set -Eeuo pipefail
           frontend_user="$(docker image inspect --format '{{.Config.User}}' saria-aaud-frontend:ci)"
           [[ "$frontend_user" == '101:101' ]] || { echo "La imagen frontend debe ejecutarse como 101:101; valor actual: ${frontend_user:-vacío}" >&2; exit 1; }
-      - name: Check runtime image filesystems for dotenv files or secrets
+      - name: Check built image filesystems for dotenv files or secrets
         shell: bash
         run: |
           set -Eeuo pipefail
-          images=(saria-aaud-backend:ci saria-aaud-migrate:ci saria-aaud-frontend:ci)
-          labels=(backend migration frontend)
+          images=(saria-aaud-test:local saria-aaud-backend:ci saria-aaud-migrate:ci saria-aaud-frontend:ci)
+          labels=(development-test backend migration frontend)
           containers=()
           archives=()
           cleanup() {
@@ -408,6 +408,10 @@ jobs:
           assignment = re.compile(
               rb"(?im)^[ \t]*(?:" + secret_names + rb")[ \t]*=[ \t]*\S"
           )
+          # This exact assignment generates a random token at restore time; other assignments remain scanned.
+          safe_dynamic_assignments = {
+              b'''JWT_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"''',
+          }
           private_key = re.compile(
               rb"(?m)^[ \t]*-----BEGIN (?:OPENSSH |RSA |EC |DSA )?PRIVATE KEY-----[ \t]*$"
           )
@@ -443,9 +447,13 @@ jobs:
                   with stream:
                       while chunk := stream.read(1024 * 1024):
                           sample = overlap + chunk
+                          has_literal_secret_assignment = scan_assignments and any(
+                              assignment.search(line) and line.strip() not in safe_dynamic_assignments
+                              for line in sample.splitlines()
+                          )
                           if not skip_text_scan and (
                               private_key.search(sample)
-                              or (scan_assignments and assignment.search(sample))
+                              or has_literal_secret_assignment
                               or any(marker in sample for marker in markers)
                           ):
                               raise SystemExit("Image filesystem contains a secret assignment or marker.")
