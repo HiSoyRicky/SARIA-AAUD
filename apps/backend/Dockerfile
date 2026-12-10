@@ -12,7 +12,8 @@ RUN npm ci --workspace apps/backend --include-workspace-root=false
 
 COPY apps/backend/prisma ./apps/backend/prisma
 RUN npm exec --workspace apps/backend -- prisma generate --schema=prisma/schema.prisma
-RUN npm exec --workspace apps/backend -- prisma validate --schema=prisma/schema.prisma
+RUN DATABASE_URL=postgresql://build:build-only@127.0.0.1:5432/build \
+    npm exec --workspace apps/backend -- prisma validate --schema=prisma/schema.prisma
 
 FROM dependencies AS migrate
 

@@ -76,7 +76,7 @@ trap cleanup EXIT
 echo "Creando dump PostgreSQL y leyendo versión del servidor..."
 "${compose[@]}" --profile tools run --rm --no-deps -T \
   --user "$(id -u):$(id -g)" --volume "$WORK_DIR:/backup" \
-  db-tools sh -ec 'pg_dump --format=custom --no-owner --no-privileges --file=/backup/database.dump "$DATABASE_URL"; psql "$DATABASE_URL" --tuples-only --no-align --command="SHOW server_version" > /backup/postgres-version.txt'
+  db-tools sh -ec ': "${DATABASE_URL:?DATABASE_URL requerida}"; pg_uri="$(printf "%s" "$DATABASE_URL" | sed -E "s/\?schema=[^&]*&/?/; s/([?&])schema=[^&]*//; s/[?&]\$//")"; pg_dump --format=custom --no-owner --no-privileges --file=/backup/database.dump "$pg_uri"; psql "$pg_uri" --tuples-only --no-align --command="SHOW server_version" > /backup/postgres-version.txt'
 
 echo "Empaquetando archivos persistentes..."
 tar --create --gzip --hard-dereference --file "$WORK_DIR/files.tar.gz" --directory "$DATA_DIR" .

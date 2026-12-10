@@ -68,6 +68,11 @@ jobs:
     needs: [validate, postgres-integration]
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
       - uses: docker/setup-buildx-action@v4.4.1
       - name: Validate every Compose topology with synthetic values
         shell: bash
@@ -86,48 +91,233 @@ jobs:
           AAUD_RUNTIME_ENV_FILE="$RUNNER_TEMP/runtime.env" AAUD_FILES_DIR="$RUNNER_TEMP/prod-files" docker compose --env-file infrastructure/docker/.env.prod --project-name aaud-ci-prod-internal -f infrastructure/docker/compose.prod.yaml -f infrastructure/docker/compose.prod.db.yaml config --quiet
           AAUD_RUNTIME_ENV_FILE="$RUNNER_TEMP/runtime.env" AAUD_FILES_DIR="$RUNNER_TEMP/staging-files" docker compose --env-file infrastructure/docker/.env.staging --project-name aaud-ci-staging -f infrastructure/docker/compose.prod.yaml -f infrastructure/docker/compose.staging.yaml config --quiet
           AAUD_RESTORE_BACKUP_DIR="$RUNNER_TEMP" AAUD_RESTORE_FILES_DIR="$RUNNER_TEMP/staging-files" AAUD_RESTORE_JWT_SECRET=synthetic-ci-only-secret-with-more-than-32-bytes docker compose --env-file /dev/null --project-name aaud-ci-restore -f infrastructure/docker/compose.restore.yaml config --quiet
-      - name: Start dev stack and verify migration, health and persistent data
+      - name: Build Docker integration test image with Buildx
+        run: docker buildx build --load --file infrastructure/docker/Dockerfile.dev --target development --tag saria-aaud-test:local .
+      - name: Run Docker tests and verify read-only Git access
         shell: bash
         run: |
           set -Eeuo pipefail
-          compose=(docker compose --env-file .env.development --project-name "aaud-ci-runtime-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --file infrastructure/docker/compose.dev.yaml)
+          project="aaud-ci-tests-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          compose=(docker compose --env-file /dev/null --project-name "$project" --file infrastructure/docker/compose.integration.yaml)
+          cleanup() { "${compose[@]}" down >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          "${compose[@]}" run --rm test
+          git_root="$("${compose[@]}" run --rm test git rev-parse --show-toplevel)"
+          [[ "$git_root" == /workspace ]]
+      - name: Check development port preflight
+        run: bash infrastructure/docker/check-dev-ports.sh
+      - name: Verify port preflight reports a synthetic listener without terminating it
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 -u -c 'import socket,time; listener=socket.socket(); listener.bind(("127.0.0.1",3000)); listener.listen(); time.sleep(3600)' &
+          listener_pid=$!
+          cleanup() {
+            kill "$listener_pid" 2>/dev/null || true
+            wait "$listener_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 30); do
+            if python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",3000),timeout=.2); s.close()' 2>/dev/null; then break; fi
+            if [[ "$attempt" == 30 ]]; then echo 'El listener sintético no pudo abrir el puerto 3000.' >&2; exit 1; fi
+            sleep 0.1
+          done
+          set +e
+          output="$(bash infrastructure/docker/check-dev-ports.sh aaud-dev 3000 5173 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          [[ "$status" == 1 ]]
+          grep -Fq 'Puerto 3000 ocupado por un proceso del host.' <<< "$output"
+          grep -Eq "PID $listener_pid|pid=$listener_pid" <<< "$output"
+          kill -0 "$listener_pid"
+      - name: Start isolated dev stack and verify migration, persistence, backup, restore and hot reload
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          project="aaud-ci-runtime-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          smoke_root="$(mktemp -d "$RUNNER_TEMP/${project}.XXXXXXXX")"
+          trap 'rm -rf -- "$smoke_root"' EXIT
+          compose_override="$smoke_root/compose.yaml"
+          backend_watch="$smoke_root/backend-watch"
+          files_dir="$smoke_root/files"
+          entrypoint=apps/frontend/src/main.jsx
+          entrypoint_backup="$smoke_root/main.jsx.original"
+          local_dir_preexisting=0
+          restores_dir_preexisting=0
+          [[ ! -d .local ]] || local_dir_preexisting=1
+          [[ ! -d .local/restores ]] || restores_dir_preexisting=1
           restore_project=''
           restore_env_file=''
           restore_root=''
+          restore_volume=''
+          restore_root_baseline="$smoke_root/restore-roots.before"
+          restore_volumes_baseline="$smoke_root/restore-volumes.before"
+          runtime_volumes=("${project}_dev_postgres_data" "${project}_backend_node_modules" "${project}_frontend_node_modules")
+          if [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$project")" || -n "$(docker network ls -q --filter "label=com.docker.compose.project=$project")" ]]; then
+            echo "El proyecto sintético ya tiene contenedores o redes; se cancela sin modificarlos: $project" >&2
+            exit 1
+          fi
+          for volume in "${runtime_volumes[@]}"; do
+            if docker volume inspect "$volume" >/dev/null 2>&1; then
+              echo "El volumen sintético ya existe; se cancela sin modificarlo: $volume" >&2
+              exit 1
+            fi
+          done
+          docker volume ls --format '{{.Name}}' > "$restore_volumes_baseline"
+          if [[ -d .local/restores ]]; then
+            find .local/restores -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort > "$restore_root_baseline"
+          else
+            : > "$restore_root_baseline"
+          fi
+          compose=(docker compose --env-file .env.development --project-name "$project" --file infrastructure/docker/compose.dev.yaml --file "$compose_override")
           cleanup() {
-            if [[ -n "$restore_project" && -f "$restore_env_file" ]]; then
-              docker compose --env-file "$restore_env_file" --project-name "$restore_project" --file infrastructure/docker/compose.restore.yaml down >/dev/null 2>&1 || true
+            local exit_code=$?
+            trap - EXIT
+            if [[ -z "$restore_project" && -d .local/restores ]]; then
+              while IFS= read -r candidate; do
+                [[ "$candidate" =~ ^aaud-restore-[0-9]{8}t[0-9]{6}z-[0-9]+$ ]] || continue
+                if ! grep -Fxq "$candidate" "$restore_root_baseline"; then
+                  restore_project="$candidate"
+                  restore_root="$PWD/.local/restores/$candidate"
+                  restore_env_file="$restore_root/restore.env"
+                  break
+                fi
+              done < <(find .local/restores -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+            fi
+            if [[ -n "$restore_project" && "$restore_project" =~ ^aaud-restore-[0-9]{8}t[0-9]{6}z-[0-9]+$ ]]; then
+              restore_volume="${restore_project}_restore_postgres_data"
+              if ! grep -Fxq "$restore_volume" "$restore_volumes_baseline"; then
+                if [[ -f "$restore_env_file" ]]; then
+                  docker compose --env-file "$restore_env_file" --project-name "$restore_project" --file infrastructure/docker/compose.restore.yaml down >/dev/null 2>&1 || true
+                fi
+                if docker volume inspect "$restore_volume" >/dev/null 2>&1; then
+                  restore_volume_project="$(docker volume inspect --format '{{ index .Labels "com.docker.compose.project" }}' "$restore_volume" 2>/dev/null || true)"
+                  if [[ "$restore_volume_project" == "$restore_project" ]]; then docker volume rm "$restore_volume" >/dev/null || true; fi
+                fi
+              fi
             fi
             "${compose[@]}" down >/dev/null 2>&1 || true
-            if [[ -n "$restore_root" ]]; then rm -rf -- "$restore_root"; fi
+            for volume in "${runtime_volumes[@]}"; do
+              if docker volume inspect "$volume" >/dev/null 2>&1 && ! grep -Fxq "$volume" "$restore_volumes_baseline"; then
+                volume_project="$(docker volume inspect --format '{{ index .Labels "com.docker.compose.project" }}' "$volume" 2>/dev/null || true)"
+                if [[ "$volume_project" == "$project" ]]; then docker volume rm "$volume" >/dev/null || true; fi
+              fi
+            done
+            if [[ -n "$restore_root" && "$restore_root" == "$PWD/.local/restores/aaud-restore-"* && -d "$restore_root" ]]; then
+              rm -rf -- "$restore_root"
+            fi
+            if (( restores_dir_preexisting == 0 )); then rmdir .local/restores 2>/dev/null || true; fi
+            if (( local_dir_preexisting == 0 )); then rmdir .local 2>/dev/null || true; fi
+            if [[ -f "$entrypoint_backup" ]]; then cp -- "$entrypoint_backup" "$entrypoint"; fi
+            rm -rf -- "$smoke_root"
+            exit "$exit_code"
           }
           trap cleanup EXIT
-          mkdir -p .local/dev-files/uploads .local/dev-files/fotos_personal
-          printf 'synthetic-docker-smoke\n' > .local/dev-files/uploads/docker-ci-probe.txt
+          node > "$smoke_root/ports" <<'NODE'
+          const net = require('node:net');
+          const getPort = () => new Promise((resolve, reject) => {
+            const server = net.createServer();
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', () => {
+              const port = server.address().port;
+              server.close(error => error ? reject(error) : resolve(port));
+            });
+          });
+          (async () => {
+            const backend = await getPort();
+            let frontend;
+            do { frontend = await getPort(); } while (frontend === backend);
+            process.stdout.write(`${backend} ${frontend}\n`);
+          })().catch(error => { console.error(error); process.exit(1); });
+          NODE
+          read -r backend_port frontend_port < "$smoke_root/ports"
+          [[ "$backend_port" =~ ^[0-9]+$ && "$frontend_port" =~ ^[0-9]+$ && "$backend_port" != "$frontend_port" ]]
+          mkdir -p "$backend_watch" "$files_dir/uploads" "$files_dir/fotos_personal" "$smoke_root/backups"
+          printf 'backend-watch-v1\n' > "$backend_watch/probe.txt"
+          printf 'synthetic-docker-smoke\n' > "$files_dir/uploads/docker-ci-probe.txt"
+          cp -- "$entrypoint" "$entrypoint_backup"
+          cat > "$compose_override" <<EOF
+          services:
+            backend:
+              command: !override ["npm", "run", "dev", "--workspace=apps/backend", "--", "--legacy-watch", "--watch", "/tmp/aaud-ci-watch"]
+              ports: !override
+                - "127.0.0.1:${backend_port}:3000"
+              volumes:
+                - type: bind
+                  source: "${backend_watch}"
+                  target: /tmp/aaud-ci-watch
+            frontend:
+              ports: !override
+                - "127.0.0.1:${frontend_port}:5173"
+            files:
+              volumes: !override
+                - type: bind
+                  source: "${PWD}/infrastructure/docker/files-nginx.conf"
+                  target: /etc/nginx/nginx.conf
+                  read_only: true
+                - type: bind
+                  source: "${files_dir}/uploads"
+                  target: /srv/aaud-files/uploads
+                  read_only: true
+                - type: bind
+                  source: "${files_dir}/fotos_personal"
+                  target: /srv/aaud-files/fotos_personal
+                  read_only: true
+          EOF
+          docker buildx build --load --file infrastructure/docker/Dockerfile.dev --target development \
+            --tag saria-aaud-dev:local .
           "${compose[@]}" up -d postgres
-          "${compose[@]}" --profile maintenance run --build --rm migrate
-          "${compose[@]}" up --build -d backend frontend files
+          "${compose[@]}" --profile maintenance run --rm migrate
+          "${compose[@]}" up --no-build -d backend frontend files
           for attempt in $(seq 1 120); do
-            if curl --fail --silent http://127.0.0.1:3000/health >/dev/null && curl --fail --silent http://127.0.0.1:5173/ >/dev/null; then break; fi
+            if curl --fail --silent "http://127.0.0.1:$backend_port/health" >/dev/null && curl --fail --silent "http://127.0.0.1:$frontend_port/" >/dev/null; then break; fi
             if [[ "$attempt" == 120 ]]; then "${compose[@]}" ps; "${compose[@]}" logs --tail=100; exit 1; fi
             sleep 2
           done
-          curl --fail --silent http://127.0.0.1:5173/uploads/docker-ci-probe.txt | grep -Fx 'synthetic-docker-smoke'
+          curl --fail --silent "http://127.0.0.1:$frontend_port/uploads/docker-ci-probe.txt" | grep -Fx 'synthetic-docker-smoke'
+          [[ "$("${compose[@]}" exec -T files id -u)" == 101 ]]
+          "${compose[@]}" exec -T files nginx -t
           "${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U aaud_dev -d aaud_dev -c 'CREATE TABLE docker_persistence_probe (id integer PRIMARY KEY); INSERT INTO docker_persistence_probe VALUES (1)'
+          printf '\n// Hot reload probe %s\n' "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$entrypoint"
+          printf 'backend-watch-v2\n' > "$backend_watch/probe.txt"
+          backend_reloaded=0
+          frontend_reloaded=0
+          for attempt in $(seq 1 90); do
+            backend_logs="$("${compose[@]}" logs --no-color backend 2>/dev/null || true)"
+            frontend_logs="$("${compose[@]}" logs --no-color frontend 2>/dev/null || true)"
+            if grep -Fq '[nodemon] restarting due to changes...' <<< "$backend_logs"; then backend_reloaded=1; fi
+            if grep -Eq '\[vite\] \((client|server)\) (page reload|hmr update).*src/main\.jsx' <<< "$frontend_logs"; then frontend_reloaded=1; fi
+            if (( backend_reloaded == 1 && frontend_reloaded == 1 )); then break; fi
+            sleep 1
+          done
+          [[ "$backend_reloaded" == 1 ]] || { "${compose[@]}" logs --tail=100 backend; echo 'Nodemon no detectó el archivo sintético.' >&2; exit 1; }
+          [[ "$frontend_reloaded" == 1 ]] || { "${compose[@]}" logs --tail=100 frontend; echo 'Vite no registró la recarga HMR de main.jsx.' >&2; exit 1; }
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent "http://127.0.0.1:$backend_port/health" >/dev/null; then break; fi
+            if [[ "$attempt" == 60 ]]; then "${compose[@]}" logs --tail=100 backend; exit 1; fi
+            sleep 1
+          done
+          [[ "$(curl --fail --silent -o /dev/null -w '%{http_code}' "http://127.0.0.1:$frontend_port/src/main.jsx")" == 200 ]]
           "${compose[@]}" up -d --force-recreate --wait --wait-timeout 90 postgres files
           [[ "$("${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U aaud_dev -d aaud_dev -tAc 'SELECT count(*) FROM docker_persistence_probe' | tr -d '[:space:]')" == 1 ]]
-          curl --fail --silent http://127.0.0.1:5173/uploads/docker-ci-probe.txt | grep -Fx 'synthetic-docker-smoke'
-          mkdir -p "$RUNNER_TEMP/aaud-backups"
-          AAUD_DEV_PROJECT="aaud-ci-runtime-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" AAUD_BACKUP_DIR="$RUNNER_TEMP/aaud-backups" bash infrastructure/docker/backup.sh dev
-          backup_path="$(find "$RUNNER_TEMP/aaud-backups" -mindepth 1 -maxdepth 1 -type d -name 'aaud-dev-*' -print -quit)"
+          curl --fail --silent "http://127.0.0.1:$frontend_port/uploads/docker-ci-probe.txt" | grep -Fx 'synthetic-docker-smoke'
+          AAUD_DEV_PROJECT="$project" AAUD_DATA_DIR="$files_dir" AAUD_BACKUP_DIR="$smoke_root/backups" bash infrastructure/docker/backup.sh dev
+          backup_path="$(find "$smoke_root/backups" -mindepth 1 -maxdepth 1 -type d -name 'aaud-dev-*' -print -quit)"
           [[ -n "$backup_path" ]]
           restore_output="$(bash infrastructure/docker/restore.sh "$backup_path")"
           printf '%s\n' "$restore_output"
           restore_project="$(sed -n 's/^Restauración aislada lista\. Proyecto: //p' <<< "$restore_output")"
           restore_env_file="$(sed -n 's/^Config privada de esta restauración: //p' <<< "$restore_output")"
           restore_files="$(sed -n 's/^Directorio de archivos: //p' <<< "$restore_output")"
-          [[ -n "$restore_project" && -f "$restore_env_file" && -d "$restore_files" ]]
+          [[ "$restore_project" =~ ^aaud-restore-[0-9]{8}t[0-9]{6}z-[0-9]+$ && -f "$restore_env_file" && -d "$restore_files" ]]
           restore_root="$(dirname "$restore_env_file")"
+          [[ "$restore_root" == "$PWD/.local/restores/$restore_project" && "$restore_files" == "$restore_root/files" ]]
+          restore_volume="${restore_project}_restore_postgres_data"
+          if grep -Fxq "$restore_volume" "$restore_volumes_baseline"; then
+            echo "El volumen de restauración ya existía; se cancela sin modificarlo: $restore_volume" >&2
+            exit 1
+          fi
           restore_compose=(docker compose --env-file "$restore_env_file" --project-name "$restore_project" --file infrastructure/docker/compose.restore.yaml)
           [[ "$("${restore_compose[@]}" exec -T restore-db psql -v ON_ERROR_STOP=1 -U aaud_restore -d aaud_restore -tAc 'SELECT count(*) FROM docker_persistence_probe' | tr -d '[:space:]')" == 1 ]]
           [[ "$(cat "$restore_files/uploads/docker-ci-probe.txt")" == synthetic-docker-smoke ]]
@@ -159,6 +349,103 @@ jobs:
           load: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Verify frontend runtime uses the unprivileged Nginx UID
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          frontend_user="$(docker image inspect --format '{{.Config.User}}' saria-aaud-frontend:ci)"
+          [[ "$frontend_user" == '101:101' ]] || { echo "La imagen frontend debe ejecutarse como 101:101; valor actual: ${frontend_user:-vacío}" >&2; exit 1; }
+      - name: Check runtime image filesystems for dotenv files or secrets
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          images=(saria-aaud-backend:ci saria-aaud-migrate:ci saria-aaud-frontend:ci)
+          labels=(backend migration frontend)
+          containers=()
+          archives=()
+          cleanup() {
+            for container in "${containers[@]}"; do
+              docker rm "$container" >/dev/null 2>&1 || true
+            done
+            for archive in "${archives[@]}"; do
+              rm -f -- "$archive"
+            done
+          }
+          trap cleanup EXIT
+          for index in "${!images[@]}"; do
+            image="${images[$index]}"
+            label="${labels[$index]}"
+            container_name="aaud-image-audit-$label-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            archive="$RUNNER_TEMP/$container_name.tar"
+            [[ ! -e "$archive" && ! -L "$archive" ]] || { echo "El archivo temporal ya existe; se cancela la inspección." >&2; exit 1; }
+            container="$(docker create --name "$container_name" "$image")"
+            containers+=("$container")
+            archives+=("$archive")
+            docker export --output "$archive" "$container"
+            python3 - "$image" "$archive" <<'PY'
+          import json
+          import re
+          import subprocess
+          import sys
+          import tarfile
+          from pathlib import PurePosixPath
+
+          image, archive_path = sys.argv[1:]
+          secret_names = (
+              b"JWT_SECRET|DATABASE_URL|POSTGRES_PASSWORD|MAIL_PASS|SMTP_PASS|"
+              b"FIELD_ENCRYPTION_KEY|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|"
+              b"GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|SENTRY_AUTH_TOKEN|CLIENT_SECRET|"
+              b"ACCESS_TOKEN|REFRESH_TOKEN|API_KEY|SECRET_KEY|PRIVATE_KEY|PASSWORD"
+          )
+          secret_keys = set(secret_names.decode().split("|"))
+          assignment = re.compile(
+              rb"(?im)^[ \t]*(?:" + secret_names + rb")[ \t]*=[ \t]*\S"
+          )
+          private_key = re.compile(
+              rb"(?m)^[ \t]*-----BEGIN (?:OPENSSH |RSA |EC |DSA )?PRIVATE KEY-----[ \t]*$"
+          )
+          markers = (
+              b"aaud_dev_only_change_me",
+              b"local-only-example-secret-change-before-use",
+              b"synthetic-ci-only-secret",
+          )
+
+          env_values = json.loads(subprocess.check_output(
+              ["docker", "image", "inspect", "--format", "{{json .Config.Env}}", image],
+              text=True,
+          ))
+          for item in env_values or []:
+              key, separator, value = item.partition("=")
+              if separator and key.upper() in secret_keys and value.strip():
+                  raise SystemExit("Image config contains a non-empty secret environment variable.")
+
+          with tarfile.open(archive_path, "r") as archive:
+              for member in archive:
+                  if PurePosixPath(member.name).name.startswith(".env"):
+                      raise SystemExit("Image filesystem contains a dotenv file.")
+                  if not member.isfile():
+                      continue
+                  suffix = PurePosixPath(member.name).suffix.lower()
+                  path_parts = {part.lower() for part in PurePosixPath(member.name).parts}
+                  skip_text_scan = suffix in {".md", ".markdown", ".rst", ".txt", ".html", ".htm"} or bool(path_parts & {"doc", "docs", "man", "info"})
+                  scan_assignments = suffix in {".conf", ".ini", ".properties", ".yaml", ".yml", ".toml", ".sh"}
+                  stream = archive.extractfile(member)
+                  if stream is None:
+                      continue
+                  overlap = b""
+                  with stream:
+                      while chunk := stream.read(1024 * 1024):
+                          sample = overlap + chunk
+                          if not skip_text_scan and (
+                              private_key.search(sample)
+                              or (scan_assignments and assignment.search(sample))
+                              or any(marker in sample for marker in markers)
+                          ):
+                              raise SystemExit("Image filesystem contains a secret assignment or marker.")
+                          overlap = sample[-512:]
+          print(f"{image}: filesystem and image environment contain no dotenv files or detected secrets.")
+          PY
+          done
       - name: Scan backend image
         uses: aquasecurity/trivy-action@0.36.0
         with:

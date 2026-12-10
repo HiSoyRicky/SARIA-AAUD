@@ -1,7 +1,6 @@
 // AssignTechnicianModal.jsx
 
 import { useState } from 'react';
-import { logger } from '../../../../../../backend/src/common/logger';
 import ModalLayer from '../../../../shared/components/ui/ModalLayer';
 
 function AssignTechnicianModal({ technicians, onClose, onConfirm }) {
@@ -26,7 +25,7 @@ function AssignTechnicianModal({ technicians, onClose, onConfirm }) {
 
     try {
       const technicianId = Number(selectedTechnician);
-      logger.info('Asignando técnico:', technicianId + ' a incidencia ' + onConfirm);
+      console.info('Asignando técnico:', technicianId);
       await onConfirm(technicianId);
       onClose();
     } catch (error) {

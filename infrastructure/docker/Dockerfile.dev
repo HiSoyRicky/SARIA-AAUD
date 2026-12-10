@@ -3,6 +3,9 @@ FROM ${NODE_IMAGE} AS development
 
 WORKDIR /workspace
 
+# The release tooling and its repository tests invoke git inside dev/test containers.
+RUN apk add --no-cache git
+
 COPY package.json package-lock.json ./
 COPY apps/backend/package.json ./apps/backend/package.json
 COPY apps/frontend/package.json ./apps/frontend/package.json

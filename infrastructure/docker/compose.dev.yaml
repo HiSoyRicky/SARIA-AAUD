@@ -19,6 +19,7 @@ services:
     networks: [dev]
 
   backend:
+    image: saria-aaud-dev:local
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.dev
@@ -51,6 +52,7 @@ services:
     networks: [dev]
 
   migrate:
+    image: saria-aaud-dev:local
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.dev
@@ -73,6 +75,7 @@ services:
     networks: [dev]
 
   frontend:
+    image: saria-aaud-dev:local
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.dev
