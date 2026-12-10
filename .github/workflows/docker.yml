@@ -454,7 +454,7 @@ jobs:
           PY
           done
       - name: Scan backend image
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: saria-aaud-backend:ci
           format: table
@@ -462,7 +462,7 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: '1'
       - name: Scan Prisma migration image
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: saria-aaud-migrate:ci
           format: table
@@ -470,7 +470,7 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: '1'
       - name: Scan frontend image
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: saria-aaud-frontend:ci
           format: table
