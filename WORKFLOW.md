@@ -72,7 +72,7 @@ La preparación Docker documenta PostgreSQL externo, Apache como proxy HTTPS hac
 6. Revisar `git diff` y `git status`.
 7. Ejecutar validaciones pertinentes, incluyendo `make lint` y `make test`.
 8. Crear commit solo cuando esté autorizado. `git add -A` y luego `git commit -m "fix: Nombre del commit"`
-9. Hacer push y abrir Pull Request solo cuando esté autorizado. `git switch -c fix/Nombre`
+9. Hacer push `git push -u origin HEAD` abrir Pull Request solo cuando esté autorizado. `git switch -c fix/Nombre`
 10. Después del merge, actualizar `main` con `git switch main`luego `git pull --ff-only origin main`y revisar `npm run release:check`.
 11. Releases, tags y pushes requieren autorización explícita.
 12. El despliegue heredado en producción usa Apache/PM2 y la ruta remota `/var/www/aaud-system`; requiere aprobación explícita y sigue separado de esta preparación Docker.
