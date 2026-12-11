@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "concurrently": "^10.0.5",
-    "pm2": "^7.0.4"
+    "pm2": "^7.1.4"
   },
   "overrides": {
     "@prisma/config": {
