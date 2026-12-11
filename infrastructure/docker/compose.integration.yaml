@@ -26,7 +26,8 @@ services:
     command:
       - sh
       - -ec
-      - npm run prisma:validate && npm run check && npm run prisma:deploy && npm run test:postgres --workspace=apps/backend
+      - node --run prisma:validate && node --run check && node --run prisma:deploy && node --run test:postgres
+    working_dir: /workspace
     environment:
       NODE_ENV: test
       HOST: 127.0.0.1

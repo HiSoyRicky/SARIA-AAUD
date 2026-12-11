@@ -24,13 +24,15 @@ endif
 TEST_PROJECT ?= aaud-test-$(shell date -u +%Y%m%dt%H%M%S%N)
 TEST_COMPOSE_ARGS := --env-file /dev/null --project-name $(TEST_PROJECT) --file infrastructure/docker/compose.integration.yaml
 DOCKER_ROOT := .
+TRIVY_IMAGE ?= aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+TRIVY_CACHE_DIR ?= /tmp/saria-trivy-cache
 
-.PHONY: help dev stop restart logs status build deps test-image test lint check migrate seed create-admin backup package-backup restore restore-app restore-stop backup-prune backup-prune-apply deploy rollback
+.PHONY: help dev stop restart logs status build deps test-image test lint check scan migrate seed create-admin backup package-backup restore restore-app restore-stop backup-prune backup-prune-apply deploy rollback
 
 help:
 	@printf '%s\n' \
 	  'Desarrollo local: make dev | stop | restart | logs | status | deps | migrate | seed | create-admin' \
-	  'Validación aislada: make lint | test | check' \
+	  'Validación aislada: make lint | test | check | scan' \
 	  'Imágenes locales: make build' \
 	  'Operación por entorno: make status ENV=staging|prod [PROD_DATABASE=internal]' \
 	  'Datos: make backup ENV=dev|staging|prod AAUD_DATA_DIR=/ruta AAUD_BACKUP_DIR=/ruta' \
@@ -45,6 +47,7 @@ dev:
 	@bash infrastructure/docker/check-dev-ports.sh
 	@mkdir -p .local/dev-files/uploads .local/dev-files/fotos_personal
 	docker buildx build --load --file infrastructure/docker/Dockerfile.dev --target development --tag saria-aaud-dev:local .
+	docker buildx build --load --file apps/frontend/Dockerfile --target files-runtime --tag saria-aaud-files:local .
 	$(COMPOSE) $(COMPOSE_ARGS) up -d postgres
 	$(COMPOSE) $(COMPOSE_ARGS) --profile maintenance run --rm migrate
 	$(COMPOSE) $(COMPOSE_ARGS) up -d backend frontend files
@@ -67,18 +70,29 @@ build:
 	docker buildx build --load --file apps/backend/Dockerfile --target runtime --tag saria-aaud-backend:local $(DOCKER_ROOT)
 	docker buildx build --load --file apps/backend/Dockerfile --target migrate --tag saria-aaud-migrate:local $(DOCKER_ROOT)
 	docker buildx build --load --file apps/frontend/Dockerfile --target runtime --tag saria-aaud-frontend:local $(DOCKER_ROOT)
+	docker buildx build --load --file apps/frontend/Dockerfile --target files-runtime --tag saria-aaud-files:local $(DOCKER_ROOT)
 
 deps:
 	@if [[ "$(ENV)" != dev ]]; then echo 'make deps solo modifica node_modules local de desarrollo.' >&2; exit 2; fi
-	$(COMPOSE) $(COMPOSE_ARGS) run --no-deps --rm backend npm ci --include=dev
-	$(COMPOSE) $(COMPOSE_ARGS) run --no-deps --rm frontend npm ci --include=dev
+	docker buildx build --load --file infrastructure/docker/Dockerfile.dev --target dependency-tools --tag saria-aaud-deps:local .
+	$(COMPOSE) $(COMPOSE_ARGS) run --no-deps --rm deps-backend
+	$(COMPOSE) $(COMPOSE_ARGS) run --no-deps --rm deps-frontend
 
 test-image:
 	docker buildx build --load --file infrastructure/docker/Dockerfile.dev --target development --tag saria-aaud-test:local .
 
+scan: build test-image
+	@set -Eeuo pipefail; \
+	  mkdir -p "$(TRIVY_CACHE_DIR)"; \
+	  for image in saria-aaud-backend:local saria-aaud-migrate:local saria-aaud-frontend:local saria-aaud-files:local saria-aaud-test:local; do \
+	    echo "Escaneando $$image con $(TRIVY_IMAGE)"; \
+	    docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$(TRIVY_CACHE_DIR):/root/.cache/trivy" "$(TRIVY_IMAGE)" \
+	      image --scanners vuln,secret --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 "$$image"; \
+	  done
+
 lint: test-image
 	@set -Eeuo pipefail; trap '$(COMPOSE) $(TEST_COMPOSE_ARGS) down >/dev/null 2>&1 || true' EXIT; \
-	  $(COMPOSE) $(TEST_COMPOSE_ARGS) run --rm test npm run lint
+	  $(COMPOSE) $(TEST_COMPOSE_ARGS) run --rm test node --run lint
 
 test: test-image
 	@set -Eeuo pipefail; trap '$(COMPOSE) $(TEST_COMPOSE_ARGS) down >/dev/null 2>&1 || true' EXIT; \
@@ -97,7 +111,7 @@ endif
 
 seed:
 	@if [[ "$(ENV)" != dev ]]; then echo 'Por seguridad, seed solo está habilitado con ENV=dev.' >&2; exit 2; fi
-	$(COMPOSE) $(COMPOSE_ARGS) run --rm backend npm run prisma:seed:permissions
+	$(COMPOSE) $(COMPOSE_ARGS) run --rm backend node --run prisma:seed:permissions
 
 create-admin:
 	@if [[ "$(ENV)" != dev ]]; then echo 'Por seguridad, create-admin solo está habilitado con ENV=dev.' >&2; exit 2; fi
@@ -117,7 +131,7 @@ create-admin:
 	  }; \
 	  verify_service backend; \
 	  verify_service postgres; \
-	  $(COMPOSE) $(COMPOSE_ARGS) exec backend npm run admin:create --workspace=apps/backend
+	  $(COMPOSE) $(COMPOSE_ARGS) exec backend node --run admin:create
 
 backup:
 	AAUD_PROD_DATABASE="$(PROD_DATABASE)" bash infrastructure/docker/backup.sh "$(ENV)"

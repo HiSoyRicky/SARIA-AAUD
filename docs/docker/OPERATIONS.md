@@ -148,6 +148,36 @@ El frontend Nginx corre como UID/GID `101:101`. Como el contenedor usa filesyste
 
 Los Dockerfiles usan tags exactos de parche para imágenes base; la referencia de cada imagen de aplicación en despliegue debe ser por digest. Programa actualización regular de bases, escaneo y reconstrucción con cambios revisados. Antes de elegir la imagen `db-tools`, compara su versión mayor con PostgreSQL del origen; `pg_dump` no puede respaldar una instancia de versión mayor que el cliente instalado.
 
+### Revisión de dependencias e imágenes
+
+Ejecuta `npm audit` al revisar cambios de dependencias y `make scan` después de construir las imágenes locales. El objetivo usa Trivy oficial fijado por digest y aplica la misma política de CI: bloquea hallazgos `HIGH` y `CRITICAL` con corrección disponible. No reduce severidades ni convierte fallos del escáner en éxito. Revisa también hallazgos `MEDIUM` y `LOW` y deja evidencia cuando no haya una actualización compatible.
+
+Las imágenes finales de backend, migración y desarrollo usan Node.js, pero eliminan npm y npx porque sus procesos de ejecución no los necesitan. La instalación de dependencias y la generación Prisma ocurren en etapas de construcción. `make deps` usa la etapa local `dependency-tools` como tarea puntual para refrescar los volúmenes `node_modules`; no la publiques ni la uses como servicio de aplicación. El contenedor de desarrollo ejecuta los scripts del paquete con `node --run`.
+
+La imagen Nginx de archivos del entorno local se construye desde `apps/frontend/Dockerfile` y comparte la base corregida, el UID `101`, el filesystem de solo lectura y los temporales bajo `/tmp`. CI escanea backend, migración, frontend, desarrollo/pruebas y Nginx de archivos con Trivy `0.77.0` y los analizadores `vuln,secret`, igual que `make scan`. `.github/dependabot.yml` propone semanalmente actualizaciones de npm, imágenes Docker y GitHub Actions; cada PR requiere revisar compatibilidad, regeneración del lockfile, pruebas y Trivy antes de integrarse. El escaneo de secretos reduce riesgos, pero no demuestra que una imagen esté libre de cualquier dato sensible; los detectores pueden omitir formatos no reconocidos y deben complementarse con una revisión de los archivos incluidos.
+
+Las herramientas globales del stage de construcción no se distribuyen en las imágenes finales. Por esa razón el escaneo de artefactos publicado complementa, pero no sustituye, la revisión de lockfiles, dependencias de construcción, imágenes base y avisos de npm. No apliques `npm audit fix --force` ni actualices una dependencia mayor sin validar su uso real.
+
+#### Resultado de auditoría local — 11 de diciembre de 2026
+
+El bloqueo inicial de Trivy venía de npm `10.9.9`, incluido en `/usr/local/lib/node_modules/npm` por la imagen Node. De allí provenían `cross-spawn@7.0.6`, `pacote`, `sigstore`, `tar` y los demás paquetes antiguos del informe; esas versiones no estaban en el `package-lock.json` de SARIA. Las imágenes Node se actualizaron y las etapas finales eliminan npm/npx y su caché. `cross-spawn` también tenía una corrección de aplicabilidad: CVE-2026-137199 afecta el manejo de `cmd.exe` en Windows; el advisory indica que Linux no está afectado, aunque el paquete antiguo igualmente se retiró de las imágenes finales.
+
+Se subió la dependencia transitiva `unzipper` de ExcelJS a `0.12.4` para quitar el HIGH corregible y `minimatch` de Nodemon a `11.0.10`, sin cambiar esas dependencias directas de versión mayor. `npm audit` quedó con cinco avisos MEDIUM de la cadena de ExcelJS/Archiver; su sugerencia automática para eliminar toda la cadena es bajar ExcelJS a `0.3.0`, una regresión mayor que no se aplicó. El informe marca una actualización disponible para `zip-stream`, pero la consulta de resolución falló con `EAI_AGAIN` del registro npm y no se cambió el lockfile a ciegas. Trivy encontró además `glob@7.2.3` (CVE-2026-144291) únicamente en la imagen de desarrollo/pruebas, dentro de esa misma cadena; la versión corregida indicada es `14.0.6`, fuera del rango compatible que solicita Archiver. Se conserva visible para seguimiento, sin excepción ni cambio forzado.
+
+| Imagen | Hallazgos Trivy antes | Hallazgos Trivy después | Tamaño antes → después |
+| --- | --- | --- | --- |
+| Backend | 1 CRITICAL, 34 HIGH, 15 MEDIUM, 1 LOW | 0 | 618.6 → 618.4 MB |
+| Migraciones | 1 CRITICAL, 34 HIGH, 15 MEDIUM, 2 LOW | 0 | 875.0 → 874.4 MB |
+| Frontend | 14 HIGH, 17 MEDIUM, 13 LOW | 0 | 101.8 → 112.8 MB |
+| Desarrollo/pruebas | 1 CRITICAL, 35 HIGH, 16 MEDIUM, 2 LOW | 1 MEDIUM (`glob@7.2.3`) | 2.33 → 1.43 GB |
+| Nginx Files | No existía como imagen propia | 0 | Nueva: 104.6 MB |
+
+El 11 de diciembre `make scan` terminó con código 0 para las cinco imágenes propias usando `vuln,secret`: no encontró vulnerabilidades HIGH/CRITICAL ni secretos detectables por Trivy. La política sigue omitiendo vulnerabilidades sin corrección publicada.
+
+La reconstrucción Nginx subió de tamaño porque actualiza paquetes Alpine pendientes en la imagen base; el escaneo dejó de detectar los HIGH/MEDIUM anteriores. La imagen de desarrollo/pruebas redujo cerca de 39 % al retirar npm y su caché. Se probó una imagen Prisma más pequeña de 475.6 MB y aplicó las 43 migraciones en PostgreSQL desechable, pero Trivy detectó dos HIGH en dependencias resueltas fuera del lockfile de SARIA; se descartó y se conserva Prisma desde el workspace bloqueado.
+
+PostgreSQL es un riesgo aparte que no cubren los escaneos de imágenes propias: Compose aún usa `postgres:16.16-alpine3.24`. El análisis de esa imagen oficial reportó 1 CRITICAL, 39 HIGH, 44 MEDIUM, 16 LOW y 6 UNKNOWN, principalmente en el sistema base y `gosu`. No se añadieron excepciones ni se cambió la imagen del servicio; antes de usar PostgreSQL interno en staging o en un servidor se debe elegir y probar una imagen corregida. La configuración productiva predeterminada sigue apuntando a PostgreSQL externo.
+
 ### Migración Prisma y actualización
 
 El backend no ejecuta migraciones al arrancar. La imagen `migrate` contiene Prisma CLI y corre como tarea independiente. `make deploy` está pensado para actualizar un staging o producción ya configurado: descarga las imágenes, crea respaldo, aplica `prisma migrate deploy`, actualiza backend/frontend y espera healthchecks.

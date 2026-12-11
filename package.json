@@ -11,28 +11,29 @@
     "apps/frontend"
   ],
   "scripts": {
-    "dev": "concurrently -k \"npm run dev -w apps/backend\" \"npm run dev -w apps/frontend\"",
+    "dev": "concurrently -k \"cd apps/backend && node --run dev\" \"cd apps/frontend && node --run dev\"",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "npm run test --workspaces --if-present && node --test 'infrastructure/**/*.{test,spec}.*' 'tools/**/*.{test,spec}.*'",
-    "build": "npm run build --workspaces --if-present",
-    "check": "npm run lint && npm test && npm run build",
+    "test": "(cd apps/backend && node --run test) && (cd apps/frontend && node --run test) && node --test 'infrastructure/**/*.{test,spec}.*' 'tools/**/*.{test,spec}.*'",
+    "test:postgres": "cd apps/backend && node --run test:postgres",
+    "build": "cd apps/frontend && node --run build",
+    "check": "node --run lint && node --run test && node --run build",
     "audit:structure": "node tools/audit-structure.cjs",
-    "start": "npm run start -w apps/backend",
+    "start": "cd apps/backend && node --run start",
     "tree": "node tools/generateTree.cjs",
     "release:check": "node tools/release.cjs --check",
     "release": "node tools/release.cjs",
-    "prisma:format": "npm exec -w apps/backend prisma format",
-    "prisma:validate": "npm exec -w apps/backend prisma validate",
-    "prisma:generate": "npm exec -w apps/backend prisma generate",
-    "prisma:dev": "npm exec -w apps/backend prisma migrate dev",
-    "prisma:deploy": "npm exec -w apps/backend prisma migrate deploy",
-    "prisma:studio": "npm exec -w apps/backend prisma studio",
-    "prisma:seed:permissions": "npm run prisma:seed:permissions -w apps/backend",
-    "prisma:safe:dev": "npm run prisma:format && npm run prisma:validate && npm run prisma:dev && npm run prisma:generate",
-    "prisma:safe:deploy": "npm run prisma:format && npm run prisma:validate && npm run prisma:deploy",
-    "prisma:status": "npm exec -w apps/backend prisma migrate status",
-    "inventory:diagnostic": "npm exec -w apps/backend -- prisma db execute --schema prisma/schema.prisma --stdin < tools/inventory-phase-0-diagnostic.sql"
+    "prisma:format": "node node_modules/prisma/build/index.js format --schema=apps/backend/prisma/schema.prisma",
+    "prisma:validate": "node node_modules/prisma/build/index.js validate --schema=apps/backend/prisma/schema.prisma",
+    "prisma:generate": "node node_modules/prisma/build/index.js generate --schema=apps/backend/prisma/schema.prisma",
+    "prisma:dev": "node node_modules/prisma/build/index.js migrate dev --schema=apps/backend/prisma/schema.prisma",
+    "prisma:deploy": "node node_modules/prisma/build/index.js migrate deploy --schema=apps/backend/prisma/schema.prisma",
+    "prisma:studio": "node node_modules/prisma/build/index.js studio --schema=apps/backend/prisma/schema.prisma",
+    "prisma:seed:permissions": "cd apps/backend && node --run prisma:seed:permissions",
+    "prisma:safe:dev": "node --run prisma:format && node --run prisma:validate && node --run prisma:dev && node --run prisma:generate",
+    "prisma:safe:deploy": "node --run prisma:format && node --run prisma:validate && node --run prisma:deploy",
+    "prisma:status": "node node_modules/prisma/build/index.js migrate status --schema=apps/backend/prisma/schema.prisma",
+    "inventory:diagnostic": "node node_modules/prisma/build/index.js db execute --schema=apps/backend/prisma/schema.prisma --stdin < tools/inventory-phase-0-diagnostic.sql"
   },
   "devDependencies": {
     "concurrently": "^10.0.5",
@@ -50,10 +51,11 @@
     },
     "effect": "3.22.1",
     "exceljs": {
-      "uuid": "11.1.1"
+      "uuid": "11.1.1",
+      "unzipper": "0.12.4"
     },
     "nodemon": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.10"
     },
     "pm2": {
       "@pm2/js-api": {

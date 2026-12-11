@@ -277,7 +277,7 @@ jobs:
             backend:
               env_file: !override
                 - "${runtime_env_file}"
-              command: !override ["npm", "run", "dev", "--workspace=apps/backend", "--", "--legacy-watch", "--watch", "/tmp/aaud-ci-watch"]
+              command: !override ["node", "--run", "dev", "--", "--legacy-watch", "--watch", "/tmp/aaud-ci-watch"]
               ports: !override
                 - "127.0.0.1:${backend_port}:3000"
               volumes: !override
@@ -325,6 +325,8 @@ jobs:
           "${compose[@]}" config --quiet
           docker buildx build --load --file infrastructure/docker/Dockerfile.dev --target development \
             --tag saria-aaud-dev:local .
+          docker buildx build --load --file apps/frontend/Dockerfile --target files-runtime \
+            --tag saria-aaud-files:local .
           "${compose[@]}" up -d postgres
           "${compose[@]}" --profile maintenance run --rm migrate
           "${compose[@]}" up --no-build -d backend frontend files
@@ -485,6 +487,15 @@ jobs:
           load: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: apps/frontend/Dockerfile
+          target: files-runtime
+          tags: saria-aaud-files:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Verify frontend runtime uses the unprivileged Nginx UID
         shell: bash
         run: |
@@ -528,8 +539,8 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          images=(saria-aaud-test:local saria-aaud-backend:ci saria-aaud-migrate:ci saria-aaud-frontend:ci)
-          labels=(development-test backend migration frontend)
+          images=(saria-aaud-test:local saria-aaud-backend:ci saria-aaud-migrate:ci saria-aaud-frontend:ci saria-aaud-files:ci)
+          labels=(development-test backend migration frontend files)
           containers=()
           archives=()
           cleanup() {
@@ -626,24 +637,50 @@ jobs:
       - name: Scan backend image
         uses: aquasecurity/trivy-action@v0.36.0
         with:
+          version: v0.77.0
           image-ref: saria-aaud-backend:ci
           format: table
+          scanners: vuln,secret
           ignore-unfixed: true
           severity: HIGH,CRITICAL
           exit-code: '1'
       - name: Scan Prisma migration image
         uses: aquasecurity/trivy-action@v0.36.0
         with:
+          version: v0.77.0
           image-ref: saria-aaud-migrate:ci
           format: table
+          scanners: vuln,secret
           ignore-unfixed: true
           severity: HIGH,CRITICAL
           exit-code: '1'
       - name: Scan frontend image
         uses: aquasecurity/trivy-action@v0.36.0
         with:
+          version: v0.77.0
           image-ref: saria-aaud-frontend:ci
           format: table
+          scanners: vuln,secret
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+      - name: Scan development and test image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: saria-aaud-test:local
+          format: table
+          scanners: vuln,secret
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+      - name: Scan files Nginx image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: saria-aaud-files:ci
+          format: table
+          scanners: vuln,secret
           ignore-unfixed: true
           severity: HIGH,CRITICAL
           exit-code: '1'

@@ -1,4 +1,4 @@
-ARG NODE_IMAGE=node:22.23.5-alpine3.25
+ARG NODE_IMAGE=node:22.24.0-alpine3.25@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
 
 FROM ${NODE_IMAGE} AS dependencies
 
@@ -18,9 +18,10 @@ RUN DATABASE_URL=postgresql://build:build-only@127.0.0.1:5432/build \
 FROM dependencies AS migrate
 
 ENV NODE_ENV=production
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm
 USER node
 
-CMD ["npm", "run", "prisma:deploy", "--workspace=apps/backend"]
+CMD ["node", "node_modules/prisma/build/index.js", "migrate", "deploy", "--schema=apps/backend/prisma/schema.prisma"]
 
 FROM dependencies AS production-dependencies
 
@@ -35,6 +36,8 @@ COPY --from=production-dependencies --chown=node:node /workspace/node_modules ./
 COPY --chown=node:node apps/backend/package.json ./package.json
 COPY --chown=node:node apps/backend/src ./src
 COPY --chown=node:node apps/backend/prisma ./prisma
+
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm
 
 USER node
 
