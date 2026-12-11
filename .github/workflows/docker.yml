@@ -702,7 +702,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: backend-meta
-        uses: docker/metadata-action@v6.1.0
+        uses: docker/metadata-action@v6.2.0
         with:
           images: ghcr.io/hisoyricky/saria-aaud-backend
           tags: |
@@ -720,7 +720,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - id: migration-meta
-        uses: docker/metadata-action@v6.1.0
+        uses: docker/metadata-action@v6.2.0
         with:
           images: ghcr.io/hisoyricky/saria-aaud-migrate
           tags: |
@@ -738,7 +738,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - id: frontend-meta
-        uses: docker/metadata-action@v6.1.0
+        uses: docker/metadata-action@v6.2.0
         with:
           images: ghcr.io/hisoyricky/saria-aaud-frontend
           tags: |
