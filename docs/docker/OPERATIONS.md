@@ -18,11 +18,11 @@ flowchart LR
 
 En desarrollo, Vite reemplaza a Nginx y proxyfica `/api`, Socket.IO, `/uploads` y `/fotos_personal`. El backend usa Nodemon. La base local se llama `aaud_dev`; las pruebas PostgreSQL usan `aaud_test` en un contenedor desechable. Cada entorno tiene un nombre de proyecto y volúmenes distintos.
 
-En producción solo el frontend publica un puerto y lo enlaza por defecto a `127.0.0.1:8080`. Apache puede seguir atendiendo TLS y el host `system.aaud.local`. Backend y PostgreSQL no publican puertos al host. El ejemplo de Apache es una propuesta, no un vhost activo.
+En producción solo el frontend publica un puerto y lo enlaza por defecto a `127.0.0.1:8080`. Apache conserva TLS y atiende `saria.aaud.gob.pa`, proxyficando hacia ese puerto después de una ventana aprobada. Backend y PostgreSQL no publican puertos al host. El ejemplo de Apache es una propuesta, no un vhost activo.
 
 ## 2. Requisitos y primer inicio local
 
-Se necesita Docker Engine con Compose v2. Para ejecutar `make`, se necesita Bash y GNU Make. En Windows, se recomienda instalar Docker Desktop con integración WSL2 y ejecutar Make desde la distribución WSL. También se puede usar Docker Compose directamente desde PowerShell.
+Se necesita Docker Engine con Compose v2 y el plugin Buildx. Para ejecutar `make`, se necesita Bash y GNU Make. En Windows, se recomienda instalar Docker Desktop con integración WSL2 y ejecutar Make desde la distribución WSL. También se puede usar Docker Compose directamente desde PowerShell.
 
 ```bash
 cp .env.development.example .env.development
@@ -30,7 +30,7 @@ chmod 600 .env.development
 make dev
 ```
 
-`make dev` inicia PostgreSQL, aplica `prisma migrate deploy` y después inicia backend, Vite y el servidor estático de archivos. No usa Node.js ni PostgreSQL instalados en el host. Abre <http://localhost:5173>.
+`make dev` comprueba primero si los puertos 3000 y 5173 están disponibles, construye la imagen local con Buildx, inicia PostgreSQL, aplica `prisma migrate deploy` y después inicia backend, Vite y el servidor estático de archivos. Si un puerto está ocupado, informa el proceso/contenedor dueño y se detiene sin terminarlo. No usa Node.js ni PostgreSQL instalados en el host. Abre <http://localhost:5173>.
 
 El archivo de ejemplo contiene solo credenciales ficticias para desarrollo. No lo reutilices en staging o producción. Los directorios persistentes locales son:
 
@@ -38,7 +38,18 @@ El archivo de ejemplo contiene solo credenciales ficticias para desarrollo. No l
 - Archivos que Vite sirve durante el desarrollo: `.local/dev-files/uploads` y `.local/dev-files/fotos_personal`.
 - Dependencias: volúmenes `backend_node_modules` y `frontend_node_modules`, separados del código montado.
 
-Después de cambiar `package-lock.json`, ejecuta `make deps`. Los cambios de esquema requieren una migración revisada y compatible; aplica las migraciones locales con `make migrate`. No se ejecutan seeds automáticamente. `make seed` solo está habilitado para desarrollo.
+En la primera instalación, crea permisos y el administrador local una sola vez:
+
+```bash
+make seed
+make create-admin
+```
+
+`make seed` ejecuta únicamente el seed idempotente de permisos. No importa productos ni sinónimos: `d24e85b` eliminó deliberadamente esos importadores y `68e4409` dejó los datos oficiales como carga separada; las migraciones solo crean las tablas. No hay una fuente autorizada de catálogo en el repositorio para repoblarlas. No restaures aquellos scripts ni inventes esos datos.
+
+`make create-admin` es interactivo, oculta la contraseña y se niega a ejecutar fuera de `ENV=dev`, salvo que backend y PostgreSQL pertenezcan al proyecto Compose `aaud-dev` y la conexión confirme la base `aaud_dev` del servicio `postgres`. Usa validación, bcrypt y roles existentes; crea el rol administrador canónico solo si no existe, le asigna el catálogo RBAC completo, rechaza duplicados y nunca sustituye usuarios. La prueba de integración verifica el login con bcrypt y que los permisos queden asignados. No hay credenciales iniciales predeterminadas. Después inicia sesión en <http://localhost:5173> con las credenciales que introdujiste.
+
+Después de cambiar `package-lock.json`, ejecuta `make deps`. Los cambios de esquema requieren una migración revisada y compatible; aplica las migraciones locales con `make migrate`. No se ejecutan seeds automáticamente al arrancar.
 
 Comandos usuales:
 
@@ -77,8 +88,9 @@ Las copias de respaldo y restauración usan Bash; ejecútalas desde WSL2 o Linux
 
 ## 3. Pruebas aisladas
 
-`make test` ejecuta dentro de Docker la validación Prisma, ESLint, pruebas unitarias, build Vite, migraciones y suite PostgreSQL. La base de integración:
+`make test` construye la imagen con Buildx y ejecuta dentro de Docker la validación Prisma, ESLint, pruebas unitarias, build Vite, migraciones y suite PostgreSQL. La base de integración:
 
+- El servicio `test` ejecuta como `node` y monta `.git` en solo lectura. Sus variables `GIT_CONFIG_*` confían únicamente en `/workspace`, porque el UID/GID del checkout montado puede diferir del usuario del contenedor; no cambian la propiedad del repositorio ni la configuración Git del host.
 - Se llama exactamente `aaud_test` y el harness rechaza otros nombres o hosts.
 - Solo es accesible en la red efímera de la prueba, mediante `127.0.0.1` dentro del namespace compartido.
 - Usa `tmpfs`, no tiene puerto publicado ni volumen persistente.
@@ -119,7 +131,7 @@ La base staging conserva su volumen entre recreaciones. Para eliminar o resetear
 
 ## 6. Preparación de producción
 
-Producción se configura solo en el servidor, después de confirmar con el responsable de infraestructura la base de datos, rutas, proxy, secretos, permisos y ventana de cambio. Los ejemplos no son valores listos para arrancar.
+Producción se configura solo en el servidor, después de confirmar con el responsable de infraestructura la base de datos, rutas, proxy, secretos, permisos y ventana de cambio. El dominio previsto es `saria.aaud.gob.pa`. Los ejemplos no son valores listos para arrancar y esta guía no cambia el Apache/PM2 existente.
 
 1. Instala Docker Engine y el plugin Compose desde la documentación oficial de [Docker Engine](https://docs.docker.com/engine/install/). Limita el acceso al socket de Docker: pertenecer al grupo `docker` equivale en la práctica a privilegios de administrador.
 2. Copia `infrastructure/docker/.env.prod.example` a `.env.prod`, y `.env.prod.runtime.example` a un archivo separado protegido. Da acceso de lectura solo a la cuenta que opera Compose (`chmod 600`, propiedad revisada). No guardes estos archivos en Git, imágenes o tickets.
@@ -127,12 +139,44 @@ Producción se configura solo en el servidor, después de confirmar con el respo
 4. Elige una sola base:
    - `PROD_DATABASE=external`: `DATABASE_URL` apunta a la instancia externa aprobada, con TLS/CA y reglas de red adecuadas. PostgreSQL no se añade ni publica desde Compose.
    - `PROD_DATABASE=internal`: añade `compose.prod.db.yaml`; define `AAUD_POSTGRES_DB`, usuario y contraseña en `.env.prod`, y usa en `DATABASE_URL` el host `postgres`. El servicio no publica `5432`; sus datos viven en `production_postgres_data`.
-5. Define `FRONTEND_BASE_URL` y `API_PUBLIC_URL` con el nombre institucional HTTPS. Genera un JWT nuevo de alta entropía. Los hallazgos históricos de secretos descritos en `All.md` requieren que el responsable compare huellas de forma segura y rote los secretos afectados antes de la transición; no reutilices ciegamente `.env` local o valores de ejemplo.
+5. Define `FRONTEND_BASE_URL` y `API_PUBLIC_URL` como `https://saria.aaud.gob.pa`. Genera un JWT nuevo de alta entropía. Los hallazgos históricos de secretos descritos en `All.md` requieren que el responsable compare huellas de forma segura y rote los secretos afectados antes de la transición; no reutilices ciegamente `.env` local o valores de ejemplo.
 6. Confirma la ruta de archivos con el responsable de datos; prepara `AAUD_FILES_DIR/uploads` y `AAUD_FILES_DIR/fotos_personal` solo para archivos autorizados. Nginx los monta en modo lectura.
 7. Revisa y adapta, sin activar automáticamente, [apache-proxy.example.conf](../../infrastructure/docker/apache-proxy.example.conf). Requiere módulos proxy/SSL y rutas válidas a certificados gestionados. Comprueba el vhost y el WebSocket con infraestructura antes de recargar Apache.
 8. Ejecuta `docker compose ... config --quiet`, inspecciona imágenes, montajes y puertos. Asegura que solo 443 llegue al proxy institucional desde las redes permitidas; 8080 se queda en loopback.
 
+El frontend Nginx corre como UID/GID `101:101`. Como el contenedor usa filesystem de solo lectura, los `tmpfs` de `/var/cache/nginx` y `/var/run` asignan ese UID/GID y modo `0755` para que Nginx pueda crear sus temporales y PID. Compose de producción/staging y restauración incluyen estas opciones; el smoke test local debe confirmar `nginx -t` y `/healthz`.
+
 Los Dockerfiles usan tags exactos de parche para imágenes base; la referencia de cada imagen de aplicación en despliegue debe ser por digest. Programa actualización regular de bases, escaneo y reconstrucción con cambios revisados. Antes de elegir la imagen `db-tools`, compara su versión mayor con PostgreSQL del origen; `pg_dump` no puede respaldar una instancia de versión mayor que el cliente instalado.
+
+### Revisión de dependencias e imágenes
+
+Ejecuta `npm audit` al revisar cambios de dependencias y `make scan` después de construir las imágenes locales. El objetivo usa Trivy oficial fijado por digest y aplica la misma política de CI: bloquea hallazgos `HIGH` y `CRITICAL` con corrección disponible. No reduce severidades ni convierte fallos del escáner en éxito. Revisa también hallazgos `MEDIUM` y `LOW` y deja evidencia cuando no haya una actualización compatible.
+
+Las imágenes finales de backend, migración y desarrollo usan Node.js, pero eliminan npm y npx porque sus procesos de ejecución no los necesitan. La instalación de dependencias y la generación Prisma ocurren en etapas de construcción. `make deps` usa la etapa local `dependency-tools` como tarea puntual para refrescar los volúmenes `node_modules`; no la publiques ni la uses como servicio de aplicación. El contenedor de desarrollo ejecuta los scripts del paquete con `node --run`.
+
+La imagen Nginx de archivos del entorno local se construye desde `apps/frontend/Dockerfile` y comparte la base corregida, el UID `101`, el filesystem de solo lectura y los temporales bajo `/tmp`. CI escanea backend, migración, frontend, desarrollo/pruebas y Nginx de archivos con Trivy `0.77.0` y los analizadores `vuln,secret`, igual que `make scan`. `.github/dependabot.yml` propone semanalmente actualizaciones de npm, imágenes Docker y GitHub Actions; cada PR requiere revisar compatibilidad, regeneración del lockfile, pruebas y Trivy antes de integrarse. El escaneo de secretos reduce riesgos, pero no demuestra que una imagen esté libre de cualquier dato sensible; los detectores pueden omitir formatos no reconocidos y deben complementarse con una revisión de los archivos incluidos.
+
+Las herramientas globales del stage de construcción no se distribuyen en las imágenes finales. Por esa razón el escaneo de artefactos publicado complementa, pero no sustituye, la revisión de lockfiles, dependencias de construcción, imágenes base y avisos de npm. No apliques `npm audit fix --force` ni actualices una dependencia mayor sin validar su uso real.
+
+#### Resultado de auditoría local — 11 de diciembre de 2026
+
+El bloqueo inicial de Trivy venía de npm `10.9.9`, incluido en `/usr/local/lib/node_modules/npm` por la imagen Node. De allí provenían `cross-spawn@7.0.6`, `pacote`, `sigstore`, `tar` y los demás paquetes antiguos del informe; esas versiones no estaban en el `package-lock.json` de SARIA. Las imágenes Node se actualizaron y las etapas finales eliminan npm/npx y su caché. `cross-spawn` también tenía una corrección de aplicabilidad: CVE-2026-137199 afecta el manejo de `cmd.exe` en Windows; el advisory indica que Linux no está afectado, aunque el paquete antiguo igualmente se retiró de las imágenes finales.
+
+Se subió la dependencia transitiva `unzipper` de ExcelJS a `0.12.4` para quitar el HIGH corregible y `minimatch` de Nodemon a `11.0.10`, sin cambiar esas dependencias directas de versión mayor. `npm audit` quedó con cinco avisos MEDIUM de la cadena de ExcelJS/Archiver; su sugerencia automática para eliminar toda la cadena es bajar ExcelJS a `0.3.0`, una regresión mayor que no se aplicó. El informe marca una actualización disponible para `zip-stream`, pero la consulta de resolución falló con `EAI_AGAIN` del registro npm y no se cambió el lockfile a ciegas. Trivy encontró además `glob@7.2.3` (CVE-2026-144291) únicamente en la imagen de desarrollo/pruebas, dentro de esa misma cadena; la versión corregida indicada es `14.0.6`, fuera del rango compatible que solicita Archiver. Se conserva visible para seguimiento, sin excepción ni cambio forzado.
+
+| Imagen | Hallazgos Trivy antes | Hallazgos Trivy después | Tamaño antes → después |
+| --- | --- | --- | --- |
+| Backend | 1 CRITICAL, 34 HIGH, 15 MEDIUM, 1 LOW | 0 | 618.6 → 618.4 MB |
+| Migraciones | 1 CRITICAL, 34 HIGH, 15 MEDIUM, 2 LOW | 0 | 875.0 → 874.4 MB |
+| Frontend | 14 HIGH, 17 MEDIUM, 13 LOW | 0 | 101.8 → 112.8 MB |
+| Desarrollo/pruebas | 1 CRITICAL, 35 HIGH, 16 MEDIUM, 2 LOW | 1 MEDIUM (`glob@7.2.3`) | 2.33 → 1.43 GB |
+| Nginx Files | No existía como imagen propia | 0 | Nueva: 104.6 MB |
+
+El 11 de diciembre `make scan` terminó con código 0 para las cinco imágenes propias usando `vuln,secret`: no encontró vulnerabilidades HIGH/CRITICAL ni secretos detectables por Trivy. La política sigue omitiendo vulnerabilidades sin corrección publicada.
+
+La reconstrucción Nginx subió de tamaño porque actualiza paquetes Alpine pendientes en la imagen base; el escaneo dejó de detectar los HIGH/MEDIUM anteriores. La imagen de desarrollo/pruebas redujo cerca de 39 % al retirar npm y su caché. Se probó una imagen Prisma más pequeña de 475.6 MB y aplicó las 43 migraciones en PostgreSQL desechable, pero Trivy detectó dos HIGH en dependencias resueltas fuera del lockfile de SARIA; se descartó y se conserva Prisma desde el workspace bloqueado.
+
+PostgreSQL es un riesgo aparte que no cubren los escaneos de imágenes propias: Compose aún usa `postgres:16.16-alpine3.24`. El análisis de esa imagen oficial reportó 1 CRITICAL, 39 HIGH, 44 MEDIUM, 16 LOW y 6 UNKNOWN, principalmente en el sistema base y `gosu`. No se añadieron excepciones ni se cambió la imagen del servicio; antes de usar PostgreSQL interno en staging o en un servidor se debe elegir y probar una imagen corregida. La configuración productiva predeterminada sigue apuntando a PostgreSQL externo.
 
 ### Migración Prisma y actualización
 
@@ -141,7 +185,7 @@ El backend no ejecuta migraciones al arrancar. La imagen `migrate` contiene Pris
 Para producción se exige la confirmación exacta:
 
 ```bash
-AAUD_CONFIRM_PRODUCTION='DEPLOY system.aaud.local' \
+AAUD_CONFIRM_PRODUCTION='DEPLOY saria.aaud.gob.pa' \
 AAUD_DATA_DIR=/srv/saria-aaud/files \
 AAUD_BACKUP_DIR=/mnt/backup-cifrado/saria \
   make deploy ENV=prod
@@ -158,15 +202,31 @@ Guarda los digest actuales antes de sustituirlos. Si falla solo la aplicación y
 ```bash
 AAUD_PREVIOUS_BACKEND_IMAGE='ghcr.io/hisoyricky/saria-aaud-backend@sha256:...' \
 AAUD_PREVIOUS_FRONTEND_IMAGE='ghcr.io/hisoyricky/saria-aaud-frontend@sha256:...' \
-AAUD_CONFIRM_PRODUCTION='ROLLBACK system.aaud.local' \
+AAUD_CONFIRM_PRODUCTION='ROLLBACK saria.aaud.gob.pa' \
   make rollback ENV=prod
 ```
 
 Esto restaura imágenes, no datos. Si la nueva aplicación escribió datos incompatibles o la migración no admite la versión anterior, detén el tráfico y sigue un plan DBA para restaurar una pareja coherente de PostgreSQL y archivos. No restaures una base encima de otra con escrituras activas.
 
+### Corte paralelo desde Apache/PM2
+
+Este procedimiento prepara Docker junto al servicio vigente sin cambiarlo durante las pruebas. Requiere una ventana de cambio aprobada; ninguno de estos pasos se ha ejecutado en el servidor.
+
+1. Valida la versión con datos sintéticos en staging, fija los tres digest, confirma el respaldo y la restauración y revisa que las migraciones sean compatibles con la versión PM2 durante el tramo de coexistencia.
+2. En producción, confirma con infraestructura que `127.0.0.1:8080`, los vhosts Apache, el dominio `saria.aaud.gob.pa` y los recursos Docker del proyecto `aaud-prod` no pertenecen a otro servicio, incluido RHPLANILLA. Si algo no coincide, detén el cambio; no reasignes puertos ni nombres por cuenta propia.
+3. Mantén Apache y PM2 atendiendo usuarios mientras preparas archivos de entorno y Compose. La primera instalación puede arrancar backend/frontend sin conectar al tráfico; no ejecutes migraciones mientras PM2 usa el mismo esquema salvo que DBA haya aprobado explícitamente una migración expand/contract compatible.
+4. En la ventana, activa mantenimiento o pausa las escrituras, confirma que PM2 ya no acepta operaciones y crea/verifica el respaldo final. Aplica solo las migraciones aprobadas a PostgreSQL externo; el modo predeterminado de producción es `PROD_DATABASE=external` y no crea otro PostgreSQL.
+5. Inicia Docker en `127.0.0.1:8080`, revisa healthchecks y ejecuta smoke tests aprobados. Mantén Apache en mantenimiento hasta confirmar que Docker es el único backend que acepta escrituras.
+6. Valida la sintaxis del vhost candidato con `apache2ctl configtest`; solo después de la aprobación del responsable, cambia Apache para que `saria.aaud.gob.pa` proxyfique a `127.0.0.1:8080` y recarga Apache. Conserva el vhost previo y PM2 apagado como retorno. No cambies DNS ni certificados como parte de una prueba local.
+7. Para rollback, vuelve a mantenimiento, detén Docker y confirma que no quedan escrituras pendientes antes de reactivar PM2 y el proxy anterior. Solo es seguro si el esquema y los datos siguen siendo compatibles. Si Docker ya escribió datos no compatibles, coordina con DBA la restauración/reconciliación antes de abrir PM2; nunca permitas dos aplicaciones escribiendo a la vez.
+
+La permanencia de PostgreSQL externo reduce el cambio de infraestructura, pero no sustituye una restauración probada. Apache conserva TLS y sigue siendo el punto público; solo el proxy local cambia de PM2 al puerto 8080 de Docker.
+
 ## 7. CI y publicación de imágenes
 
-`.github/workflows/docker.yml` ejecuta `npm ci`, validación Prisma, `npm run check`, pruebas PostgreSQL aisladas, validación de los Compose y construcción de las tres imágenes. Trivy bloquea imágenes con hallazgos High/Critical corregibles. Las acciones usan tags de versión; los resultados de publicación entregan digest para copiar a la configuración de entorno.
+`.github/workflows/docker.yml` ejecuta `npm ci` y luego `npm run prisma:generate` antes de la validación del esquema y `npm run check`. La validación del esquema no genera el cliente: las pruebas de backend necesitan el cliente creado desde `apps/backend/prisma/schema.prisma`. El job unitario define `DATABASE_URL` y `JWT_SECRET` sintéticos; el job PostgreSQL genera un JWT efímero en su preload. Los Dockerfiles también generan el cliente explícitamente antes de usarlo. `.dockerignore` excluye archivos dotenv en la raíz y en todos los workspaces, además de `.github`. CI inspecciona las cuatro imágenes construidas para detectar esos archivos y secretos; Trivy bloquea las imágenes publicables con hallazgos High/Critical corregibles. Las acciones usan tags de versión; los resultados de publicación entregan digest para copiar a la configuración de entorno.
+
+En este entorno local, Docker Compose v2.40.2 y Buildx v0.38.1 están instalados, y `COMPOSE_BAKE` no está definida. La advertencia anterior provenía del workaround manual `COMPOSE_BAKE=false`, no de los archivos del repositorio. Compose marcó esa forma de desactivar Bake como obsoleta desde v2.39; no la agregues a `.env`, Makefile o CI. Este host además presenta un panic al compilar a través de Compose Bake; los comandos `make dev`, `make test` y `make build` ahora llaman Buildx directamente y luego Compose sin `--build`. Docker documenta el uso de [Compose con Bake](https://docs.docker.com/compose/how-tos/dependent-images/) y la [obsolescencia de `COMPOSE_BAKE=false`](https://github.com/docker/compose/pull/13065).
 
 La publicación GHCR solo se habilita al iniciar manualmente el workflow en `main` o un tag `vMAJOR.MINOR.PATCH` y marcar `publish_images=true`. Ese job requiere `packages:write`; no hay job de deploy ni SSH a servidores. Verifica que los paquetes GHCR queden privados y que el repositorio tenga los permisos previstos. No se publicaron imágenes durante esta implementación.
 
@@ -287,7 +347,7 @@ La migración real requiere una ventana y responsables de aplicación, DBA, segu
    ```
 
    Conserva el manifiesto y los hashes. Revisa propietario/permisos del padre y permite lectura a UID 101 sin abrir escritura.
-9. **Validación sin doble escritura:** compara el estado de migraciones y, si hay cambios pendientes aprobados para la versión nueva, aplícalos solo al destino restaurado con `PROD_DATABASE=internal|external AAUD_CONFIRM_PRODUCTION='MIGRATE system.aaud.local' make migrate ENV=prod`. Luego inicia la aplicación sin publicar puertos nuevos:
+9. **Validación sin doble escritura:** compara el estado de migraciones y, si hay cambios pendientes aprobados para la versión nueva, aplícalos solo al destino restaurado con `PROD_DATABASE=internal|external AAUD_CONFIRM_PRODUCTION='MIGRATE saria.aaud.gob.pa' make migrate ENV=prod`. Luego inicia la aplicación sin publicar puertos nuevos:
 
    ```bash
    PROD_DATABASE=internal

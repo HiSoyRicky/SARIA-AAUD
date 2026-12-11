@@ -2,7 +2,7 @@
 
 Documento vivo y fuente principal de referencia: qué se requiere, qué existe, qué se hizo y qué falta.
 
-Actualizado: 2026-12-07. Este documento incluye la auditoría local y la implementación de infraestructura Docker documentada en la sección 15. No se consultaron bases institucionales ni producción, no se modificó el servidor, no se aplicaron migraciones productivas y no se publicó ninguna imagen. Las validaciones de Docker descritas en la sección 15 corresponden a datos sintéticos y entornos locales/desechables.
+Actualizado: 2026-12-10. Este documento incluye la auditoría local y el estado de la implementación Docker descrito en la sección 15. No se consultaron bases institucionales ni producción, no se modificó el servidor, no se aplicaron migraciones productivas y no se publicaron imágenes. Las pruebas de Docker usaron bases y archivos sintéticos; el stack persistente `aaud-dev` y sus volúmenes existentes se conservaron.
 
 ## 1. Requisitos funcionales
 
@@ -505,36 +505,39 @@ La propuesta `v1.8.0` es **MINOR** por la consulta visible de permisos efectivos
 
 No se ejecutaron los pasos de publicación. Los únicos pendientes técnicos inmediatos son resolver, con los responsables indicados, bloqueos de autenticación, autorización, integridad de almacén y validación del entorno de producción.
 
-## 15. Infraestructura Docker portable (2026-12-07)
+## 15. Infraestructura Docker portable (2026-12-10)
 
 ### Implementación local
 
-- Desarrollo Compose: PostgreSQL `aaud_dev` con volumen nombrado, backend Nodemon, Vite con proxy HTTP/Socket.IO, proxy de archivos heredados de solo lectura y volúmenes separados de `node_modules`. `make dev` migra antes de arrancar el backend.
-- Pruebas Compose: `compose.integration.yaml` usa `aaud_test` local con datos en `tmpfs`, sin puertos ni volúmenes persistentes. Se separó `test/*.test.js` del subárbol `test/postgres-integration`; `test:postgres` sigue siendo el único punto de entrada a esas pruebas y su preload seguro.
-- Producción: frontend Nginx no privilegiado, backend Node no privilegiado, tarea Prisma separada, imágenes GHCR por digest, PostgreSQL interno opcional sin puerto publicado, o URL externa. Healthchecks, rootfs de solo lectura, límites de recursos, `no-new-privileges` y rotación de logs.
-- Staging: proyecto/volumen/basedatos propios, separado de prod y enlazado solo a loopback en `18080`.
-- Restauración: proyecto PostgreSQL nuevo con red interna, volumen único, web de prueba opcional en `127.0.0.1:18081`, verificación SHA-256 y extracción de archivos con rechazo de rutas absolutas, traversal, links y tipos especiales.
-- Operación: `Makefile` con desarrollo, validación, build, migración, seed de desarrollo, respaldo Docker, empaquetado de dump PM2, restore, retención manual, deploy y rollback condicionado. No hay `down -v`, publicación ni deploy automáticos.
-- CI: valida código/Prisma, pruebas unitarias y PostgreSQL aislado, Compose, arranque/health/persistencia, ciclo backup/restore, builds y Trivy. GHCR solo se publica mediante `workflow_dispatch` con `publish_images=true`; no hay job de despliegue.
-- Apache/PM2 y `infrastructure/deploy.sh` permanecen intactos. README enlaza `docs/docker/OPERATIONS.md` para el procedimiento completo y PowerShell/WSL2.
+- El checkout local es `/var/www/saria`; los archivos Compose fijan `aaud-dev`, `aaud-staging` y `aaud-prod`, con nombres estables de red y volúmenes. Ninguna imagen o volumen depende del nombre o ruta del checkout. SFTP conserva `/var/www/aaud-system` como ruta remota y `uploadOnSave=false`.
+- Desarrollo: PostgreSQL `aaud_dev`, backend Nodemon, Vite con proxy HTTP/Socket.IO, Files Nginx de solo lectura y volúmenes separados de `node_modules`. `make dev` construye con Buildx, aplica migraciones y luego inicia los servicios.
+- `make seed` conserva solo el seed idempotente de permisos. Historial revisado: `68e4409` agregó tablas y scripts que importaban el catálogo de productos y sinónimos desde un XLSX; las migraciones crean tablas/índices, no esos registros. `d24e85b` retiró intencionalmente ambos scripts y el XLSX. No se restauran ni se inventan datos institucionales.
+- `make create-admin` es exclusivo de `ENV=dev`: comprueba etiquetas de Compose, host/puerto/base/usuario y `current_database()`/`current_user`; solicita credenciales en TTY con contraseña oculta, usa bcrypt y la autenticación existente, rechaza duplicados y no reemplaza usuarios. Crea/reutiliza `Administrador` y asigna el catálogo RBAC completo actual.
+- `compose.integration.yaml` ejecuta `aaud_test` en `tmpfs`, sin puertos ni volúmenes persistentes. Producción usa backend y frontend no privilegiados, tarea Prisma separada, healthchecks y filesystem de solo lectura. El frontend corre como `101:101`; `/var/cache/nginx` y `/var/run` reciben `tmpfs` con ese propietario. PostgreSQL externo es el modo previsto inicial; hay variante interna opcional sin puerto publicado. Staging usa su propio proyecto/base y loopback `18080`.
+- Restauración crea un proyecto y volumen nuevos con red interna, verifica SHA-256 y rechaza rutas absolutas, traversal, enlaces y tipos especiales. El nombre generado usa solo minúsculas válidas para Compose.
+- `Makefile` incluye desarrollo, validación, builds locales, migración, seed, alta admin, respaldo, empaquetado de dump PM2, restauración, retención, deploy y rollback condicionados. No se usa `down -v`.
+- GitHub Actions valida código, Prisma, PostgreSQL aislado, topologías Compose y builds; Trivy y el análisis de archivos `.env`/secretos están preparados. GHCR tiene publicación manual con etiquetas SHA/SemVer y digest; nunca despliega. El workflow no se ejecutó en GitHub y no se publicó ninguna imagen.
+- Apache/PM2 y `infrastructure/deploy.sh` continúan con `/var/www/aaud-system`. El ejemplo de Apache propone `saria.aaud.gob.pa` hacia `127.0.0.1:8080`, sin cambios en servidores.
 
 ### Evidencia ejecutada en este checkout
 
-- `npm run check` con variables de prueba locales: ESLint pasó; backend **36/36**, frontend **15/15**, herramientas **3/3**; build Vite terminó. Quedaron dos avisos Rollup no bloqueantes sobre comentarios de Zod.
-- `npm run prisma:validate`: esquema válido; no se conectó a PostgreSQL.
-- `docker compose config --quiet`: pasaron desarrollo, integración, producción externa, producción interna, staging y restore; se comprobó que staging publica solo `127.0.0.1:18080`.
-- `bash -n` pasó en los scripts. Comprobaciones temporales confirmaron que backup prod rechaza la ausencia de `AAUD_DATA_DIR`, prune en modo normal no elimina y restore rechaza checksums incorrectos.
-- `package-backup.sh` empaquetó un dump de cabecera sintética y archivos ficticios en `/tmp`; los tres checksums pasaron. No fue un dump PostgreSQL real ni una restauración DB.
-- El YAML de Actions parseó correctamente con PyYAML. `make help`, dry-run de Make y `git diff --check` pasaron.
-- `graphify update .`: 2,706 nodos, 6,763 relaciones y 175 comunidades.
+- La última ejecución de `make test` terminó con código **0** dentro de Docker: validó Prisma, lint, pruebas de backend/frontend/herramientas, build Vite y PostgreSQL **32/32**; se aplicaron 43 migraciones a `aaud_test`. El caso de administrador verificó autenticación bcrypt, ausencia de sobrescritura y los 75 permisos RBAC. Una ejecución anterior reportó backend **230/230**, frontend **60/60** y herramientas **14/14**.
+- `make seed` pasó dos veces contra una base vacía desechable después de aplicar 43 migraciones: quedaron **75 permisos**, 0 roles y 0 asignaciones; el segundo seed conservó las mismas cantidades. No se inició una cuenta en el `aaud-dev` persistente.
+- Smoke Docker aislado: backend `/health` y frontend respondieron HTTP 200; Files corrió como UID 101 y `nginx -t` pasó; Nodemon reinició y Vite registró `page reload src/main.jsx` tras modificar archivos de prueba.
+- PostgreSQL conservó una tabla/fila sintética y Files conservó un archivo después de recrear ambos contenedores. `make backup` creó dump y archivo; `make restore` verificó los tres SHA-256 y restauró ambos datos a un PostgreSQL/volumen nuevo. Se limpiaron solo los volúmenes temporales de esos proyectos después de confirmar sus etiquetas; no se usó `down -v` y permanecieron los tres volúmenes existentes de `aaud-dev` y `portainer_data`.
+- Buildx construyó las imágenes locales `saria-aaud-backend:local`, `saria-aaud-migrate:local` y `saria-aaud-frontend:local`, además de la imagen para los runners Docker. El escaneo local no encontró archivos `.env` ni secretos detectables en sus sistemas de archivos/configuración; las imágenes backend/migración usan `node` y frontend `101:101`. El smoke test del frontend confirmó UID/GID `101:101`, `nginx -t`, `/healthz` HTTP 200 y `/` HTTP 200 con los `tmpfs` de producción.
+- `docker compose config --quiet` pasó para desarrollo, integración, producción, staging y restauración; `make test` y los smokes de backup/restauración y persistencia permanecen aislados. El diagnóstico local de puertos detectó al propietario sintético de un puerto ocupado y dejó pasar los puertos libres o del proyecto `aaud-dev`.
+- La definición YAML de Actions y sus **15** bloques `run` pasaron validación estática (`bash -n`). `graphify update .` registró **2,755 nodos, 6,866 aristas y 183 comunidades**. `git diff --check` pasó al cierre de esta actualización.
+- El acceso de desarrollo no pudo enlazar el socket Docker en sandbox; con acceso local autorizado se verificó Docker Engine **29.9.2**, Compose **v2.40.2-desktop.1** y Buildx **v0.38.1**. No está definida `COMPOSE_BAKE`. El Makefile usa Buildx directo para evitar el panic de Compose Bake observado en este host. No se usa `COMPOSE_BAKE=false`.
+- La suite Docker, imágenes locales, escaneo estático de secretos, permisos/runtime Nginx y portabilidad de Compose fueron probados localmente; el flujo de producción/staging solo se validó por configuración y pruebas sintéticas, sin arrancarlo contra servicios o datos reales.
 
 ### Límite de validación Docker y riesgos abiertos
 
-- `make test` y el build de imágenes se intentaron con proyectos/tags temporales. El daemon descargó las imágenes base pero falló al crear un contenedor/capa `RUN` con `OCI runtime create failed: unknown version specified`. No se completó inicio de servicios, migración, prueba PostgreSQL, build final ni round-trip real de backup/restore. El cleanup retiró el contenedor y la red de prueba; no quedó un volumen temporal ni tag `codex`.
-- El plugin Buildx no está instalado en este host. Actions lo prepara con `setup-buildx-action`; todavía hay que ejecutar el workflow en GitHub y repetir `make dev`, `make test`, build y restauración en un Docker Engine funcional antes de considerar probada la transición.
-- No se verificaron en producción: topología/versión de PostgreSQL, migraciones aplicadas, vhost/TLS, rutas/permisos de archivos, DNS ni secretos. No se conectó a servidores ni bases institucionales ni se publicaron imágenes.
+- La suite automatizada se ejecutó localmente; el workflow de GitHub, Trivy y la publicación GHCR no se ejecutaron. No se verificó la visibilidad del paquete en GHCR ni se publicaron imágenes.
+- El workflow de GitHub Actions y Trivy no se ejecutaron en GitHub. La publicación GHCR es manual y no fue iniciada; la privacidad efectiva de los paquetes debe confirmarse en GitHub antes de publicar. No se arrancaron servicios Docker de staging o producción.
+- No se verificaron en producción: topología/versión de PostgreSQL, migraciones aplicadas, vhost/TLS, rutas/permisos de archivos, DNS ni secretos. No se conectó a servidores ni bases institucionales.
 - El historial de secreto JWT sigue siendo un gate de rotación confirmado por responsables. Las rutas estáticas `uploads`/fotos pueden exponer contenido y necesitan validación de clasificación/permisos. La ruta de upload de adjuntos de tóners no existe en el router backend auditado.
 - Se conserva una sola réplica backend: el rate limit público de incidencias vive en memoria por proceso y no existe coordinación entre réplicas.
 - El backup de base y archivos no es atómico; el corte requiere pausar escrituras y conservar una restauración verificada. Las migraciones Prisma no tienen rollback automático; las imágenes previas solo permiten rollback si el esquema es compatible.
 
-La versión oficial continúa en `v1.8.0`/`package.json` `1.8.0`. Este trabajo no cambia número de versión, no crea commit/tag/release, no despliega y no toca datos de producción.
+La versión oficial continúa en `v1.8.0`/`package.json` `1.8.0`. Este trabajo no cambia número de versión, no crea commit/tag/release, no publica imágenes, no despliega y no toca datos de producción.

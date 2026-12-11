@@ -4,6 +4,8 @@ Sistema web desarrollado para la **Autoridad de Aseo Urbano y Domiciliario (AAUD
 
 Su nombre SARIA se debe a Sistema de Administración de Recursos Institucionales y Activos.
 
+El checkout de desarrollo de esta máquina está en `/var/www/saria`. Los comandos Docker se ejecutan desde la raíz del repositorio y no dependen de esa ruta ni del nombre de la carpeta; los nombres Compose y sus volúmenes se mantienen estables.
+
 ## Características
 
 - Autenticación y autorización mediante JWT.
@@ -24,7 +26,7 @@ Su nombre SARIA se debe a Sistema de Administración de Recursos Institucionales
 
 ## Desarrollo local con Docker (recomendado)
 
-El flujo principal de desarrollo usa Docker Compose; Node.js y PostgreSQL no necesitan instalarse en el equipo. En Linux o WSL2, instala Docker Engine/Compose y GNU Make. Desde PowerShell se pueden ejecutar los mismos comandos `docker compose` mostrados en la guía, sin Make.
+El flujo principal de desarrollo usa Docker Compose y Buildx; Node.js y PostgreSQL no necesitan instalarse en el equipo. En Linux o WSL2, instala Docker Engine, Compose, Buildx y GNU Make. Desde PowerShell se pueden ejecutar los mismos comandos `docker compose` mostrados en la guía, sin Make.
 
 ```bash
 cp .env.development.example .env.development
@@ -32,6 +34,15 @@ make dev
 ```
 
 En el primer inicio, `make dev` crea la base `aaud_dev`, aplica las migraciones Prisma pendientes y luego inicia Vite, Node/Nodemon y el servidor de archivos local. Abre <http://localhost:5173>. El API se publica solo en `127.0.0.1:3000`; PostgreSQL no publica un puerto. Los cambios del código se reflejan mediante recarga automática.
+
+Para preparar los permisos y crear el primer administrador local:
+
+```bash
+make seed
+make create-admin
+```
+
+`make create-admin` solicita usuario, nombre y contraseña de forma interactiva; oculta la contraseña, verifica la autenticación y asigna al rol Administrador los permisos del catálogo actual. Solo acepta el PostgreSQL local del proyecto `aaud-dev` y la base `aaud_dev`. No hay credenciales de administrador predeterminadas. El seed solo inicializa permisos. Los scripts de importación de catálogos eliminados intencionalmente no se restauran: las migraciones crean las tablas, pero no incluyen datos autorizados de productos ni sinónimos.
 
 Comandos diarios:
 
@@ -47,7 +58,9 @@ La base persistente de desarrollo y `.local/dev-files/` son independientes de st
 
 La guía operativa con instalación, staging, producción, CI, respaldos, restauración y migración de servidor está en [docs/docker/OPERATIONS.md](docs/docker/OPERATIONS.md). Conservamos la instalación manual debajo como alternativa durante la transición.
 
-# Instalación
+# Instalación manual heredada
+
+El método recomendado es Docker Compose, descrito arriba. Esta instalación manual se conserva para la transición actual de Apache/PM2; no uses sus credenciales de ejemplo para producción.
 
 ## 1. Clonar el repositorio
 
@@ -122,19 +135,7 @@ Frontend:
 http://localhost:5173
 ```
 
-## Credenciales de prueba
-
-**Usuario**
-
-```text
-admin
-```
-
-**Contraseña**
-
-```text
-admin123
-```
+No existe una cuenta inicial ni una contraseña de prueba predeterminada. Crea una cuenta local con `make create-admin` en Docker. La creación directa mediante el endpoint público de registro está deshabilitada.
 
 ---
 

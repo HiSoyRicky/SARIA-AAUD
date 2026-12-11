@@ -9,12 +9,11 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "test:postgres": "node scripts/run-postgres-integration.js",
+    "admin:create": "node scripts/create-initial-admin.js",
     "inventory:classification:preview": "node scripts/inventory-classification-preview.js",
     "dev": "node scripts/stop-existing-dev-server.js && nodemon src/Server.js",
     "start": "node src/Server.js",
     "prisma:seed:permissions": "node prisma/seed.permissions.js",
-    "prisma:seed:inventory-products": "node prisma/seed.inventory-product-catalog.js",
-    "prisma:seed:inventory-product-synonyms": "node prisma/seed.inventory-product-synonyms.js",
     "warehouse:import-catalog": "node scripts/import-warehouse-catalog.js"
   },
   "dependencies": {

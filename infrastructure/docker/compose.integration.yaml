@@ -18,6 +18,7 @@ services:
     networks: [test]
 
   test:
+    image: saria-aaud-test:local
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.dev
@@ -25,7 +26,8 @@ services:
     command:
       - sh
       - -ec
-      - npm run prisma:validate && npm run check && npm run prisma:deploy && npm run test:postgres --workspace=apps/backend
+      - node --run prisma:validate && node --run check && node --run prisma:deploy && node --run test:postgres
+    working_dir: /workspace
     environment:
       NODE_ENV: test
       HOST: 127.0.0.1
@@ -39,6 +41,16 @@ services:
       MAIL_HOST: 127.0.0.1
       MAIL_PORT: 1
       INCIDENT_INTERNAL_RECIPIENTS: ""
+      GIT_OPTIONAL_LOCKS: "0"
+      # The read-only Git bind mount keeps the host runner UID; trust only this test workspace.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /workspace
+    volumes:
+      - type: bind
+        source: ../../.git
+        target: /workspace/.git
+        read_only: true
     network_mode: service:postgres-test
     depends_on:
       postgres-test:

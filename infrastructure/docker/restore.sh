@@ -38,7 +38,7 @@ grep -Fxq 'format=aaud-backup-v1' "$BACKUP_DIR/manifest.txt" || {
   exit 1
 }
 
-STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+STAMP="$(date -u +%Y%m%dt%H%M%Sz)"
 PROJECT="aaud-restore-$STAMP-$RANDOM"
 RESTORE_ROOT="$ROOT_DIR/.local/restores/$PROJECT"
 FILES_DIR="$RESTORE_ROOT/files"

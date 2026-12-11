@@ -12,8 +12,20 @@ fi
 
 case "$ENVIRONMENT" in
   dev)
-    compose=(docker compose --env-file "$ROOT_DIR/.env.development" --project-name "${AAUD_DEV_PROJECT:-aaud-dev}" \
+    dev_env_file="${AAUD_DEV_ENV_FILE:-$ROOT_DIR/.env.development}"
+    if [[ ! -f "$dev_env_file" ]]; then
+      echo "No existe el archivo de entorno de desarrollo: $dev_env_file" >&2
+      exit 2
+    fi
+    compose=(docker compose --env-file "$(realpath -- "$dev_env_file")" --project-name "${AAUD_DEV_PROJECT:-aaud-dev}" \
       --file "$ROOT_DIR/infrastructure/docker/compose.dev.yaml")
+    if [[ -n "${AAUD_DEV_COMPOSE_OVERRIDE:-}" ]]; then
+      if [[ ! -f "$AAUD_DEV_COMPOSE_OVERRIDE" ]]; then
+        echo "No existe el override de Compose de desarrollo: $AAUD_DEV_COMPOSE_OVERRIDE" >&2
+        exit 2
+      fi
+      compose+=(--file "$(realpath -- "$AAUD_DEV_COMPOSE_OVERRIDE")")
+    fi
     default_data_dir="$ROOT_DIR/.local/dev-files"
     ;;
   staging)
@@ -76,7 +88,7 @@ trap cleanup EXIT
 echo "Creando dump PostgreSQL y leyendo versión del servidor..."
 "${compose[@]}" --profile tools run --rm --no-deps -T \
   --user "$(id -u):$(id -g)" --volume "$WORK_DIR:/backup" \
-  db-tools sh -ec 'pg_dump --format=custom --no-owner --no-privileges --file=/backup/database.dump "$DATABASE_URL"; psql "$DATABASE_URL" --tuples-only --no-align --command="SHOW server_version" > /backup/postgres-version.txt'
+  db-tools sh -ec ': "${DATABASE_URL:?DATABASE_URL requerida}"; pg_uri="$(printf "%s" "$DATABASE_URL" | sed -E "s/\?schema=[^&]*&/?/; s/([?&])schema=[^&]*//; s/[?&]\$//")"; pg_dump --format=custom --no-owner --no-privileges --file=/backup/database.dump "$pg_uri"; psql "$pg_uri" --tuples-only --no-align --command="SHOW server_version" > /backup/postgres-version.txt'
 
 echo "Empaquetando archivos persistentes..."
 tar --create --gzip --hard-dereference --file "$WORK_DIR/files.tar.gz" --directory "$DATA_DIR" .

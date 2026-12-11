@@ -37,6 +37,7 @@ const result = spawnSync(
     join(backendDirectory, 'test/postgres-integration/admin-workflows.test.js'),
     join(backendDirectory, 'test/postgres-integration/api-workflows.test.js'),
     join(backendDirectory, 'test/postgres-integration/toner-workflows.test.js'),
+    join(backendDirectory, 'test/postgres-integration/initial-admin.test.js'),
   ],
   {
     cwd: backendDirectory,
